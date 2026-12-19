@@ -3,6 +3,22 @@ As this is a work in progress project in the very early stages of planning I am 
 
 Domain language lives in [CONTEXT.md](CONTEXT.md) and architectural decisions in [docs/adr/](docs/adr/).
 
+## Running the game
+
+The game is TypeScript served by [Vite](https://vite.dev), so it has to run through a local server. Opening `index.html` straight from disk shows only the Open Doors button, because the browser can't run the TypeScript entry point over `file://`.
+
+```sh
+npm install      # once
+npm run dev      # start the dev server, then open the URL it prints (usually http://localhost:5173)
+```
+
+Other scripts:
+
+- `npm test`: run the Vitest suite once (`npm run test:watch` to keep it running)
+- `npm run typecheck`: check types without building
+- `npm run build`: typecheck and build into `dist/`
+- `npm run preview`: serve the built `dist/` locally. Opening `dist/index.html` from disk won't work either.
+
 Top down strategy game, built with p5.js and TypeScript in the browser, with these key components:
 
 1. The Stage at the top of the screen, where the Act plays
