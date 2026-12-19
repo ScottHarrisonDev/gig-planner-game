@@ -20,19 +20,39 @@ const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
   "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
 };
 
+/** The Density at which a cell's overlay is fully coloured. */
+const DENSITY_OVERLAY_FULL = 2;
+
+/** Controls for the drawing that the page around it can use. */
+export interface GigView {
+  /** Shows or hides the Density overlay on the Floor. */
+  toggleDensityOverlay(): void;
+}
+
 /**
  * A thin p5.js layer: it draws the Gig's snapshot, turns clicks on the Floor into
  * planning calls, and steps the Gig with a fixed-timestep accumulator. It holds no
- * game rules.
+ * game rules. Pressing D also toggles the Density overlay.
  */
-export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLElement): p5 {
-  return new p5((p: p5) => {
+export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLElement): GigView {
+  let showDensity = false;
+  const view: GigView = {
+    toggleDensityOverlay() {
+      showDensity = !showDensity;
+    },
+  };
+
+  new p5((p: p5) => {
     let accumulator = 0;
     /** The reason the last planning call was refused, shown until the next call is accepted. */
     let message = "";
 
     p.setup = () => {
       p.createCanvas(venue.floor.columns * CELL_SIZE, venue.floor.rows * CELL_SIZE + STATUS_HEIGHT);
+    };
+
+    p.keyPressed = () => {
+      if (p.key === "d" || p.key === "D") view.toggleDensityOverlay();
     };
 
     p.mousePressed = () => {
@@ -58,10 +78,26 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLEl
       drawStage(p, venue);
       drawEntrance(p, venue);
       drawBarriers(p, snapshot);
+      if (showDensity) drawDensityOverlay(p, snapshot);
       drawAttendees(p, venue, snapshot);
       drawStatus(p, venue, snapshot, message);
     };
   }, container);
+
+  return view;
+}
+
+/** Draws a heatmap over the Floor: the denser a cell, the more strongly it glows red. */
+function drawDensityOverlay(p: p5, snapshot: GigSnapshot): void {
+  p.noStroke();
+  snapshot.density.forEach((cells, row) => {
+    cells.forEach((density, column) => {
+      if (density <= 0) return;
+      const strength = Math.min(1, density / DENSITY_OVERLAY_FULL);
+      p.fill(255, 40, 40, 30 + strength * 170);
+      p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+    });
+  });
 }
 
 function hasBarrier(snapshot: GigSnapshot, cell: Cell): boolean {

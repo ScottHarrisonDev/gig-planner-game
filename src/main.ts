@@ -6,8 +6,13 @@ const gig = createGig(clubVenue);
 
 const container = document.getElementById("game");
 const openDoorsButton = document.getElementById("open-doors");
-if (!(container instanceof HTMLElement) || !(openDoorsButton instanceof HTMLButtonElement)) {
-  throw new Error("index.html is missing the #game container or the #open-doors button");
+const densityButton = document.getElementById("density-overlay");
+if (
+  !(container instanceof HTMLElement) ||
+  !(openDoorsButton instanceof HTMLButtonElement) ||
+  !(densityButton instanceof HTMLButtonElement)
+) {
+  throw new Error("index.html is missing the #game container or one of its buttons");
 }
 
 openDoorsButton.addEventListener("click", () => {
@@ -15,4 +20,6 @@ openDoorsButton.addEventListener("click", () => {
   openDoorsButton.disabled = true;
 });
 
-renderGig(gig, clubVenue, container);
+const view = renderGig(gig, clubVenue, container);
+
+densityButton.addEventListener("click", () => view.toggleDensityOverlay());

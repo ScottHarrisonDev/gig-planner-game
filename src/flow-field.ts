@@ -9,6 +9,8 @@ import type { Cell } from "./gig";
 export interface FlowField {
   /** Whether the front of the Floor can be reached from this cell. */
   reachesFront(cell: Cell): boolean;
+  /** How far it is from this cell to the front of the Floor: 0 at the front, Infinity if unreachable. */
+  distanceToFront(cell: Cell): number;
   /**
    * The neighbouring cell to step into next on the shortest way to the front, or
    * undefined if this cell is already at the front or cannot reach it.
@@ -109,6 +111,7 @@ export function computeFlowField(grid: Grid): FlowField {
 
   return {
     reachesFront: (cell) => distanceAt(cell) < Infinity,
+    distanceToFront: distanceAt,
 
     nextCell(cell) {
       const here = distanceAt(cell);

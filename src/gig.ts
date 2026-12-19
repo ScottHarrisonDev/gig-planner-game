@@ -35,15 +35,22 @@ export interface VenueConfiguration {
   /** Radius of an Attendee, in cells. */
   readonly attendeeRadius: number;
   /**
-   * How far two Attendees may be squashed together, as a fraction of their diameter:
-   * their centres never come closer than `2 × attendeeRadius × (1 − maxCompression)`.
+   * How far two Attendees may physically overlap, as a fraction of their diameter: their
+   * centres never come closer than `2 × attendeeRadius × (1 − maxCompression)`. This is
+   * the soft-body limit on movement; how compressed an Attendee counts as comes from the
+   * push on them (see `crowdStiffness`).
    */
   readonly maxCompression: number;
   /**
-   * How quickly squashed Attendees spring back apart, per second. Higher values make
-   * the Crowd stiffer, so it compresses less under the same push.
+   * How quickly overlapping Attendees spring back apart, per second. Higher values let
+   * them overlap less while they walk into each other.
    */
   readonly separationRate: number;
+  /**
+   * How much push it takes to squash an Attendee, in Attendees' worth of pushing: one
+   * pushed this hard from behind is about two-thirds compressed (1 − 1/e).
+   */
+  readonly crowdStiffness: number;
   /** How many Barrier segments the player may place during the Planning Phase. */
   readonly barrierAllowance: number;
   /**
@@ -66,8 +73,8 @@ export interface AttendeeSnapshot {
   /** Centre of the Attendee, in cells. */
   readonly position: Position;
   /**
-   * How squashed the Attendee is by their neighbours, from 0 (nobody pressing on them)
-   * to 1 (squashed as far as `maxCompression` allows).
+   * How squashed the Attendee is by the push of the Crowd behind them, from 0 (nobody
+   * pushing on them) rising towards 1 the harder they are pushed.
    */
   readonly compression: number;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
@@ -103,6 +110,11 @@ export interface GigSnapshot {
   readonly barriers: readonly Cell[];
   /** How many more Barrier segments the player may place. */
   readonly barrierSegmentsRemaining: number;
+  /**
+   * Density of every cell of the Venue, indexed `[row][column]`: the total compression
+   * of the Attendees standing in that cell. 0 where nobody is being squashed.
+   */
+  readonly density: readonly (readonly number[])[];
 }
 
 export interface Gig {
@@ -146,6 +158,12 @@ const MAX_SEPARATION_TURN = 0.15;
 
 /** How close (in cells) two Attendees' x or y must be for them to count as lined up along the grid. */
 const LINED_UP_TOLERANCE = 1e-6;
+
+/**
+ * How far apart (in cells) two Attendees' edges, or an Attendee's edge and an obstacle,
+ * may be and still count as touching, so that push passes between them.
+ */
+const CONTACT_SLACK = 0.05;
 
 /** Most passes per push of stepping an Attendee out of obstacles, which can sit side by side. */
 const MAX_OBSTACLE_PASSES = 4;
@@ -242,24 +260,14 @@ export function createGig(venue: VenueConfiguration): Gig {
 
   /** Walks one Attendee one step towards the Stage. Returns how far they got towards it. */
   function walkOneStep(attendee: Attendee, dt: number): number {
-    const { stage, attendeeRadius, attendeeSpeed } = venue;
-    const next = flowField.nextCell(cellOf(attendee));
-    let target: Position;
-    /** How far the Attendee may go before reaching where they are heading. */
-    let roomAhead: number;
-    if (next) {
-      // Following the flow field: head for the middle of the next cell and walk on through it.
-      target = { x: next.column + 0.5, y: next.row + 0.5 };
-      roomAhead = Infinity;
-    } else {
-      // At the front of the Floor: head for the Stage and stop when touching its edge.
-      target = nearestPointInRegion(attendee, stage);
-      roomAhead = distanceBetween(attendee, target) - attendeeRadius;
-    }
+    const { attendeeRadius, attendeeSpeed } = venue;
+    const { target, atFront, heading } = headingTowardsStage(attendee);
     const distance = distanceBetween(attendee, target);
+    // Following the flow field, walk on through the next cell; at the front of the Floor,
+    // stop when touching the Stage edge.
+    const roomAhead = atFront ? distance - attendeeRadius : Infinity;
     if (roomAhead <= 0 || distance === 0) return 0;
 
-    const heading = { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance };
     const start = { x: attendee.x, y: attendee.y };
     const travel = Math.min(attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
     attendee.x += heading.x * travel;
@@ -379,14 +387,102 @@ export function createGig(venue: VenueConfiguration): Gig {
     return exits.length > 0;
   }
 
-  /** Records how squashed each Attendee is by the neighbour pressing hardest on them. */
+  /** Totals the compression of the Attendees standing in each cell of the Venue. */
+  function measureDensity(): number[][] {
+    const { columns, rows } = venue.floor;
+    const density = Array.from({ length: rows }, () => new Array<number>(columns).fill(0));
+    for (const attendee of attendees) {
+      const { column, row } = cellOf(attendee);
+      const cells = density[row];
+      if (cells && column >= 0 && column < columns) cells[column]! += attendee.compression;
+    }
+    return density;
+  }
+
+  /**
+   * Works out how hard each Attendee is being pushed by the Crowd behind them, and so how
+   * compressed they are. Every Attendee who has not Settled pushes towards the Stage.
+   * Working from the back of the Crowd to the front, each Attendee passes on everything
+   * they push or are pushed with to whatever they are touching ahead of them: other
+   * Attendees nearer the Stage, which carry it on, or the Stage or a Barrier, which
+   * absorb it. So push builds up through a deep, unbroken Crowd, Settled Attendees pass
+   * it on without adding any, and a Barrier breaks the chain.
+   */
   function measureCompression(): void {
-    for (const attendee of attendees) attendee.compression = 0;
-    forEachOverlappingPair((a, b, overlap) => {
-      const compression = Math.min(1, overlap / maxOverlap);
-      a.compression = Math.max(a.compression, compression);
-      b.compression = Math.max(b.compression, compression);
+    const routes = attendees.map((attendee) => {
+      const { target, heading } = headingTowardsStage(attendee);
+      return { heading, stillToGo: distanceStillToGo(attendee, target) };
     });
+    // Back of the Crowd first: furthest from the Stage, with ties broken by arrival.
+    const order = attendees
+      .map((_, index) => index)
+      .sort((a, b) => routes[b]!.stillToGo - routes[a]!.stillToGo || a - b);
+    const pushReceived = new Array<number>(attendees.length).fill(0);
+    const processed = new Array<boolean>(attendees.length).fill(false);
+
+    for (const index of order) {
+      processed[index] = true;
+      const pusher = attendees[index]!;
+      const push = pushReceived[index]! + (pusher.settled ? 0 : 1);
+      if (push === 0) continue;
+      const { heading } = routes[index]!;
+
+      // Who and what this Attendee leans on, each weighted by how squarely it is ahead.
+      const leanedOn: { index: number; weight: number }[] = [];
+      let absorbed = 0;
+      for (let other = 0; other < attendees.length; other++) {
+        if (processed[other]) continue; // only those nearer the Stage
+        const weight = squarenessAhead(pusher, attendees[other]!, heading, diameter);
+        if (weight > 0) leanedOn.push({ index: other, weight });
+      }
+      for (const obstacle of obstacles) {
+        absorbed += squarenessAhead(pusher, nearestPointInRegion(pusher, obstacle), heading, venue.attendeeRadius);
+      }
+      const total = leanedOn.reduce((sum, { weight }) => sum + weight, absorbed);
+      if (total === 0) continue; // nothing ahead to push against: the push goes into walking
+      for (const { index: other, weight } of leanedOn) pushReceived[other]! += (push * weight) / total;
+    }
+
+    attendees.forEach((attendee, index) => {
+      attendee.compression = 1 - Math.exp(-pushReceived[index]! / venue.crowdStiffness);
+    });
+  }
+
+  /**
+   * How squarely `point` lies ahead of an Attendee along `heading`, if the Attendee is
+   * touching it (within `reach` of their centre, plus a little slack): from 1 dead ahead
+   * down to 0 at their side. 0 if it is behind them or out of reach.
+   */
+  function squarenessAhead(attendee: Position, point: Position, heading: Position, reach: number): number {
+    const distance = distanceBetween(attendee, point);
+    if (distance === 0 || distance > reach + CONTACT_SLACK) return 0;
+    return Math.max(0, ((point.x - attendee.x) * heading.x + (point.y - attendee.y) * heading.y) / distance);
+  }
+
+  /**
+   * Where an Attendee is heading for next on their way to the Stage. Away from the front
+   * of the Floor they follow the flow field around the Barriers to the middle of the
+   * next cell; at the front they head for the nearest point of the Stage. `heading` is
+   * the unit direction there (straight up the Venue if they are already on the spot).
+   */
+  function headingTowardsStage(attendee: Attendee): { target: Position; atFront: boolean; heading: Position } {
+    const next = flowField.nextCell(cellOf(attendee));
+    const target = next ? { x: next.column + 0.5, y: next.row + 0.5 } : nearestPointInRegion(attendee, venue.stage);
+    const distance = distanceBetween(attendee, target);
+    const heading = distance > 0
+      ? { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance }
+      : { x: 0, y: -1 };
+    return { target, atFront: !next, heading };
+  }
+
+  /**
+   * Roughly how far an Attendee still has to go to reach the Stage: along the flow field
+   * to the front of the Floor, then on to the Stage. An Attendee cut off from the front
+   * (which pushes never let happen) counts as already there.
+   */
+  function distanceStillToGo(attendee: Attendee, target: Position): number {
+    const fromCell = flowField.distanceToFront(cellOf(attendee));
+    return (fromCell === Infinity ? 0 : fromCell) + distanceBetween(attendee, target);
   }
 
   /** Every Barrier's cell in row then column order, so the result never depends on placement order. */
@@ -473,6 +569,7 @@ export function createGig(venue: VenueConfiguration): Gig {
         setRemaining: venue.setLength - setElapsed,
         barriers: barrierCells(),
         barrierSegmentsRemaining: venue.barrierAllowance - barriers.size,
+        density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, settled }) => ({ id, position: { x, y }, compression, settled })),
       };
     },
@@ -540,8 +637,14 @@ function separationDirection(a: Attendee, b: Attendee, distance: number): Positi
   // Weighting the two ids differently gives each pair its own turn, rather than one
   // shared by every pair whose ids add up to the same total.
   const fraction = ((a.id * 7 + b.id * 13) * GOLDEN_RATIO_FRACTION) % 1;
-  const turn = (fraction * 2 - 1) * MAX_SEPARATION_TURN;
-  return { x: x * Math.cos(turn) - y * Math.sin(turn), y: x * Math.sin(turn) + y * Math.cos(turn) };
+  return rotate({ x, y }, (fraction * 2 - 1) * MAX_SEPARATION_TURN);
+}
+
+/** A direction turned by `angle` radians. */
+function rotate(direction: Position, angle: number): Position {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: direction.x * cos - direction.y * sin, y: direction.x * sin + direction.y * cos };
 }
 
 function distanceBetween(a: Position, b: Position): number {

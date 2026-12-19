@@ -14,6 +14,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     attendeeRadius: 0.4,
     maxCompression: 0.3,
     separationRate: 20,
+    crowdStiffness: 5,
     barrierAllowance: 3,
     eagerness: 1000, // long enough that nobody Settles unless a test lowers it
     ...overrides,
@@ -449,6 +450,101 @@ describe("Eagerness and Settling", () => {
       expect(attendee.settled).toBe(true);
       expect(attendee.compression).toBeLessThan(0.05);
     }
+  });
+});
+
+/** A narrow, deep Venue that a pushing Crowd fills many rows deep in front of the Stage. */
+function deepCrowdVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+  return smallVenue({
+    floor: { columns: 6, rows: 16 },
+    stage: { column: 0, row: 0, columns: 6, rows: 2 },
+    entrance: { column: 3, row: 15 },
+    capacity: 70,
+    arrivalInterval: 0.1,
+    ...overrides,
+  });
+}
+
+/** The total Density of the rows from `first` to `last`, inclusive. */
+function rowsTotal(density: readonly (readonly number[])[], first: number, last: number): number {
+  let total = 0;
+  for (let row = first; row <= last; row++) for (const cell of density[row] ?? []) total += cell;
+  return total;
+}
+
+describe("pressure and Density", () => {
+  it("shows Density for every cell of the Venue: none where nobody is squashed, some where the Crowd is packed in", () => {
+    const venue = smallVenue({
+      floor: { columns: 4, rows: 12 },
+      stage: { column: 0, row: 0, columns: 4, rows: 2 },
+      entrance: { column: 2, row: 11 },
+      capacity: 30,
+      arrivalInterval: 0.2,
+    });
+    const gig = createGig(venue);
+    expect(gig.snapshot().density).toHaveLength(12);
+    for (const row of gig.snapshot().density) expect(row).toEqual([0, 0, 0, 0]);
+    gig.openDoors();
+
+    stepTimes(gig, 200); // 20s: everyone has arrived and is pushing towards the Stage
+
+    const { density } = gig.snapshot();
+    expect(density).toHaveLength(12);
+    for (const row of density) expect(row).toHaveLength(4);
+    expect(density[0]).toEqual([0, 0, 0, 0]); // the Stage
+    expect(Math.max(...density[2]!)).toBeGreaterThan(0); // the front of the Floor
+    expect(density[11]).toEqual([0, 0, 0, 0]); // the back of the Floor, behind the Crowd
+  });
+
+  it("builds Density towards the front of a deep, unbroken Crowd", () => {
+    const gig = createGig(deepCrowdVenue());
+    gig.openDoors();
+
+    stepTimes(gig, 400); // 40s: everyone has arrived, a Crowd many rows deep, all still pushing
+
+    const { density, attendees } = gig.snapshot();
+    const rearRow = Math.max(...attendees.map((attendee) => Math.floor(attendee.position.y)));
+    expect(rearRow).toBeGreaterThanOrEqual(6); // the Crowd really is deep
+    // The rear row is ragged, so compare the front with the packed rows just ahead of it.
+    expect(rowsTotal(density, 2, 3)).toBeGreaterThan(1.2 * rowsTotal(density, rearRow - 2, rearRow - 1));
+  });
+
+  it("lowers Density in front of a Barrier row placed across the Crowd, which absorbs the push from behind", () => {
+    // A Crowd deep enough that plenty of it is still behind the Barriers once the front is full.
+    const venue = deepCrowdVenue({ capacity: 100, barrierAllowance: 4 });
+    const open = createGig(venue);
+    const withBarriers = createGig(venue);
+    // A row across the Crowd's middle with a gap at the right-hand side, so people still get through.
+    for (let column = 0; column < 4; column++) {
+      expect(withBarriers.placeBarrier({ column, row: 5 })).toEqual({ accepted: true });
+    }
+    for (const gig of [open, withBarriers]) {
+      gig.openDoors();
+      stepTimes(gig, 500); // 50s: everyone has arrived and is pushing
+    }
+
+    const frontWithBarriers = rowsTotal(withBarriers.snapshot().density, 2, 4);
+    const frontOpen = rowsTotal(open.snapshot().density, 2, 4);
+    expect(frontWithBarriers).toBeLessThan(0.8 * frontOpen);
+  });
+
+  it("builds no Density in a Crowd where everyone has Settled and nobody is pushing", () => {
+    const gig = createGig(deepCrowdVenue({ capacity: 40, arrivalInterval: 0.4, eagerness: 1 }));
+    gig.openDoors();
+
+    let everyoneSettled = false;
+    let densityWhilePushing = 0;
+    for (let i = 0; i < 550; i++) {
+      gig.step(0.1);
+      const { attendees, density } = gig.snapshot();
+      const total = rowsTotal(density, 0, density.length - 1);
+      const nowSettled = attendees.length === 40 && attendees.every((attendee) => attendee.settled);
+      if (nowSettled) expect(total).toBe(0);
+      else densityWhilePushing = Math.max(densityWhilePushing, total);
+      everyoneSettled ||= nowSettled;
+    }
+    expect(densityWhilePushing).toBeGreaterThan(0); // the Crowd did build Density while it pushed
+    expect(everyoneSettled).toBe(true);
   });
 });
 
