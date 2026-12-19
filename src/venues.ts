@@ -15,4 +15,6 @@ export const clubVenue: VenueConfiguration = {
   crowdStiffness: 5,
   barrierAllowance: 12,
   eagerness: 8,
+  densityThreshold: 1.6,
+  maxSeverity: 10,
 };

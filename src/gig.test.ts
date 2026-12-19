@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createGig, type VenueConfiguration } from "./gig";
+import { createGig, type Cell, type Gig, type VenueConfiguration } from "./gig";
 
 /** A small Venue: a 10×12 Floor with the Stage across the top two rows and the Entrance at the bottom middle. */
 function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
@@ -17,6 +17,8 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     crowdStiffness: 5,
     barrierAllowance: 3,
     eagerness: 1000, // long enough that nobody Settles unless a test lowers it
+    densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
+    maxSeverity: 10,
     ...overrides,
   };
 }
@@ -548,6 +550,100 @@ describe("pressure and Density", () => {
   });
 });
 
+describe("Crush, Severity and Shutdown", () => {
+  it("forms a Crush next to the Stage with no Barriers, a high Capacity and a long Set, and ends the Gig in a Shutdown", () => {
+    const venue = wideVenue();
+    const gig = createGig(venue);
+    gig.openDoors();
+
+    runWhileRunning(gig, () => {});
+
+    const snapshot = gig.snapshot();
+    expect(snapshot.phase).toBe("Shutdown");
+    expect(snapshot.setRemaining).toBeGreaterThan(0); // closed early
+    const worst = snapshot.crushes.find((crush) => crush.severity === venue.maxSeverity);
+    expect(worst?.cells.some((cell) => cell.row === venue.stage.rows)).toBe(true); // next to the Stage
+  });
+
+  it("completes the Gig without a Shutdown when a row of Barriers spreads the Crowd along the Stage", () => {
+    const venue = wideVenue();
+    const gig = createGig(venue);
+    // A row across the middle of the Floor, in the way of the Crowd walking straight up from the Entrance.
+    for (let column = 4; column <= 11; column++) {
+      expect(gig.placeBarrier({ column, row: 9 })).toEqual({ accepted: true });
+    }
+    gig.openDoors();
+
+    runWhileRunning(gig, () => {});
+
+    const snapshot = gig.snapshot();
+    expect(snapshot.phase).toBe("Complete");
+    expect(snapshot.setRemaining).toBe(0);
+    for (const crush of snapshot.crushes) expect(crush.severity).toBeLessThan(venue.maxSeverity);
+  });
+
+  it("never lowers a Crush's Severity, and grows it while the Crush goes on", () => {
+    const gig = createGig(wideVenue({ maxSeverity: 1000 })); // no Shutdown, so Crushes can keep going
+    gig.openDoors();
+
+    let previous = new Map<number, number>();
+    let worstSoFar = 0;
+    runWhileRunning(gig, () => {
+      const { crushes } = gig.snapshot();
+      const worst = Math.max(0, ...crushes.map((crush) => crush.severity));
+      expect(worst).toBeGreaterThanOrEqual(worstSoFar);
+      worstSoFar = worst;
+      for (const { id, severity, cells } of crushes) {
+        const before = previous.get(id);
+        if (before === undefined) continue;
+        if (cells.length > 0) expect(severity).toBeGreaterThan(before);
+        else expect(severity).toBe(before);
+      }
+      previous = new Map(crushes.map((crush) => [crush.id, crush.severity]));
+    });
+    expect(worstSoFar).toBeGreaterThan(10); // a Crush kept its identity across many steps
+  });
+
+  it("reports each separate area over the Density threshold as its own Crush", () => {
+    const venue = wideVenue({ maxSeverity: 1000 });
+    const gig = createGig(venue);
+    gig.openDoors();
+
+    let mostAtOnce = 0;
+    runWhileRunning(gig, () => {
+      const { density, crushes } = gig.snapshot();
+      const current = crushes.filter((crush) => crush.cells.length > 0);
+      mostAtOnce = Math.max(mostAtOnce, current.length);
+
+      // Every cell over the threshold is in exactly one current Crush, and no other cell is.
+      const overThreshold = density.flatMap((cells, row) =>
+        cells.flatMap((value, column) => (value > venue.densityThreshold ? [`${column},${row}`] : [])),
+      );
+      const crushCells = current.flatMap((crush) => crush.cells.map(({ column, row }) => `${column},${row}`));
+      expect([...crushCells].sort()).toEqual([...overThreshold].sort());
+
+      // Each Crush is one connected area, and no two Crushes touch.
+      for (const crush of current) expect(isConnected(crush.cells)).toBe(true);
+      for (const [a, b] of pairs(current)) {
+        expect(a.cells.some((cell) => b.cells.some((other) => sharesSide(cell, other)))).toBe(false);
+      }
+    });
+    expect(mostAtOnce).toBeGreaterThanOrEqual(2);
+  });
+
+  it("stops the simulation once the Gig has been Shut down", () => {
+    const gig = createGig(wideVenue());
+    gig.openDoors();
+    runWhileRunning(gig, () => {});
+    const atShutdown = gig.snapshot();
+    expect(atShutdown.phase).toBe("Shutdown");
+
+    stepTimes(gig, 50);
+
+    expect(gig.snapshot()).toEqual(atShutdown);
+  });
+});
+
 describe("determinism", () => {
   it("produces identical snapshots for two runs of the same Venue and Barrier layout", () => {
     const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, setLength: 30, barrierAllowance: 6 });
@@ -568,3 +664,52 @@ describe("determinism", () => {
     expect(first.snapshot().attendees.some((attendee) => attendee.compression > 0)).toBe(true);
   });
 });
+
+/**
+ * A wide Venue with the Entrance in the middle at the back. With no Barriers a large,
+ * eager Crowd walks straight up from the Entrance and piles up deep in the middle of the
+ * Stage front, hard enough to cause a Crush that ends in a Shutdown.
+ */
+function wideVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+  return smallVenue({
+    floor: { columns: 16, rows: 16 },
+    stage: { column: 0, row: 0, columns: 16, rows: 2 },
+    entrance: { column: 8, row: 15 },
+    capacity: 150,
+    arrivalInterval: 0.1,
+    setLength: 90,
+    barrierAllowance: 12,
+    eagerness: 6,
+    densityThreshold: 2,
+    maxSeverity: 10,
+    ...overrides,
+  });
+}
+
+/** Steps the Gig 0.1s at a time while it is Running, calling `afterStep` after each step. */
+function runWhileRunning(gig: Gig, afterStep: () => void): void {
+  while (gig.snapshot().phase === "Running") {
+    gig.step(0.1);
+    afterStep();
+  }
+}
+
+/** Whether two cells sit side by side (not diagonally). */
+function sharesSide(a: Cell, b: Cell): boolean {
+  return Math.abs(a.column - b.column) + Math.abs(a.row - b.row) === 1;
+}
+
+/** Whether every cell can be reached from the first by stepping between cells that share a side. */
+function isConnected(cells: readonly Cell[]): boolean {
+  const reached = new Set<Cell>(cells.slice(0, 1));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const cell of cells) {
+      if (!reached.has(cell) && [...reached].some((other) => sharesSide(cell, other))) {
+        reached.add(cell);
+        grew = true;
+      }
+    }
+  }
+  return reached.size === cells.length;
+}

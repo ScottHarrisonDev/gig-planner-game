@@ -67,7 +67,7 @@ _Avoid_: Squish, overlap
 How tightly packed Attendees are in a given area of the Floor, measured by how much they are being squashed together by pressure from behind.
 
 **Crush**:
-An ongoing situation in which a connected area of the Floor has Density above the safe threshold.
+An ongoing situation in which a connected area of the Floor has Density above the safe threshold. In the MVP a Crush never resolves: if its area drops back under the threshold it is still remembered with its Severity, and carries on if that area goes over again.
 _Avoid_: Collision (Attendees not overlapping one another is a movement rule, not a Crush)
 
 **Severity**:

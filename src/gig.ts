@@ -58,9 +58,18 @@ export interface VenueConfiguration {
    * before they Settle. The same for every Attendee in the MVP.
    */
   readonly eagerness: number;
+  /**
+   * The safe limit on a cell's Density. A connected group of Floor cells above it is a
+   * Crush.
+   */
+  readonly densityThreshold: number;
+  /**
+   * The Severity, in seconds of the Crush continuing, at which the Gig is Shut down.
+   */
+  readonly maxSeverity: number;
 }
 
-export type Phase = "Planning" | "Running" | "Complete";
+export type Phase = "Planning" | "Running" | "Shutdown" | "Complete";
 
 export interface Position {
   readonly x: number;
@@ -79,6 +88,25 @@ export interface AttendeeSnapshot {
   readonly compression: number;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
   readonly settled: boolean;
+}
+
+export interface CrushSnapshot {
+  /**
+   * Stable identifier: a Crush keeps it from step to step while it grows, shrinks or
+   * swallows another Crush. Crushes are numbered from 0 in the order they formed.
+   */
+  readonly id: number;
+  /**
+   * The connected cells over the Density threshold that make up the Crush now, in row
+   * then column order. Empty while the Crush has died down for the moment: it is
+   * remembered, keeps its Severity, and carries on if its cells go over again.
+   */
+  readonly cells: readonly Cell[];
+  /**
+   * How bad the Crush has become: the seconds it has gone on for so far. It never
+   * decreases. The Gig is Shut down when it reaches the Venue's `maxSeverity`.
+   */
+  readonly severity: number;
 }
 
 /** The outcome of a planning call: accepted, or refused with the reason why. */
@@ -115,6 +143,8 @@ export interface GigSnapshot {
    * of the Attendees standing in that cell. 0 where nobody is being squashed.
    */
   readonly density: readonly (readonly number[])[];
+  /** Every Crush so far, in the order they formed. */
+  readonly crushes: readonly CrushSnapshot[];
 }
 
 export interface Gig {
@@ -178,6 +208,18 @@ const OBSTACLE_TOLERANCE = 1e-9;
  */
 const GOLDEN_RATIO_FRACTION = 0.6180339887498949;
 
+interface Crush {
+  readonly id: number;
+  /** The cells over the threshold that make up the Crush now: empty while it has died down. */
+  cells: Cell[];
+  /**
+   * Where the Crush was last seen: its cells now, or its last cells before it died
+   * down. An area over the threshold that overlaps this carries on this Crush.
+   */
+  footprint: Set<string>;
+  severity: number;
+}
+
 interface Attendee {
   readonly id: number;
   x: number;
@@ -201,6 +243,8 @@ export function createGig(venue: VenueConfiguration): Gig {
    * and is worked out again for the final layout when the Planning Phase ends.
    */
   let flowField: FlowField = flowFieldAround(barriers);
+  let crushes: Crush[] = [];
+  let nextCrushId = 0;
 
   const diameter = 2 * venue.attendeeRadius;
   /** The closest two Attendees' centres may ever be. */
@@ -485,6 +529,96 @@ export function createGig(venue: VenueConfiguration): Gig {
     return (fromCell === Infinity ? 0 : fromCell) + distanceBetween(attendee, target);
   }
 
+  /**
+   * Finds every connected area of Floor cells over the Density threshold and matches
+   * each to the Crushes so far, so a Crush keeps its identity and its Severity from step
+   * to step. Each Crush is carried on by the area that overlaps most of where it was last
+   * seen. When one area carries on several Crushes they have merged: the worst (the
+   * earliest, on a tie) carries on and swallows the rest. An area that carries on no
+   * Crush forms a new one; if it overlaps where a Crush was last seen, it is a piece
+   * split off that Crush and starts out just as severe. Every Crush going on grows in
+   * Severity by `dt`, up to `maxSeverity`.
+   */
+  function trackCrushes(dt: number): void {
+    const areas = areasOverThreshold(measureDensity()).map((cells) => ({ cells, keys: new Set(cells.map(cellKey)) }));
+    const sharedCells = (crush: Crush, keys: Set<string>) => [...crush.footprint].filter((key) => keys.has(key)).length;
+
+    // Decide everything against where each Crush was last seen before moving any of them,
+    // so that every area sees the same footprints whatever order the areas come in.
+    const continuingArea = new Map<Crush, (typeof areas)[number]>();
+    for (const crush of crushes) {
+      let mostShared = 0;
+      for (const area of areas) {
+        const shared = sharedCells(crush, area.keys);
+        if (shared > mostShared) {
+          mostShared = shared;
+          continuingArea.set(crush, area);
+        }
+      }
+    }
+
+    const swallowed = new Set<Crush>();
+    const continuing: { crush: Crush; area: (typeof areas)[number] }[] = [];
+    const formed: Crush[] = [];
+    for (const area of areas) {
+      const carried = crushes.filter((crush) => continuingArea.get(crush) === area);
+      if (carried.length === 0) {
+        const splitFrom = crushes.filter((crush) => sharedCells(crush, area.keys) > 0);
+        const severity = Math.max(0, ...splitFrom.map((crush) => crush.severity));
+        formed.push({ id: nextCrushId++, cells: area.cells, footprint: area.keys, severity });
+        continue;
+      }
+      // Crushes are kept in the order they formed, so on a tie the earliest carries on.
+      const carrier = carried.reduce((worst, crush) => (crush.severity > worst.severity ? crush : worst));
+      for (const crush of carried) if (crush !== carrier) swallowed.add(crush);
+      continuing.push({ crush: carrier, area });
+    }
+
+    // A Crush with no area has died down for now: it keeps its footprint where it was last seen.
+    for (const crush of crushes) if (!continuingArea.has(crush)) crush.cells = [];
+    for (const { crush, area } of continuing) {
+      crush.cells = area.cells;
+      crush.footprint = area.keys;
+    }
+    crushes = [...crushes.filter((crush) => !swallowed.has(crush)), ...formed];
+    for (const crush of [...continuing.map(({ crush }) => crush), ...formed]) {
+      // Snap to the maximum when within rounding of it, as the Set clock does at its end.
+      const severity = crush.severity + dt;
+      crush.severity = severity >= venue.maxSeverity - TIME_EPSILON ? venue.maxSeverity : severity;
+    }
+  }
+
+  /**
+   * Every connected area (side by side, not diagonally) of Floor cells whose Density is
+   * over the threshold. Each area's cells, and the areas themselves, are in row then
+   * column order of their first cell.
+   */
+  function areasOverThreshold(density: number[][]): Cell[][] {
+    const { columns, rows } = venue.floor;
+    const isOver = (cell: Cell) => isFloorCell(cell) && density[cell.row]![cell.column]! > venue.densityThreshold;
+    const seen = new Set<string>();
+    const areas: Cell[][] = [];
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const start = { column, row };
+        if (seen.has(cellKey(start)) || !isOver(start)) continue;
+        seen.add(cellKey(start));
+        const area: Cell[] = [];
+        const toVisit = [start];
+        for (let cell = toVisit.pop(); cell; cell = toVisit.pop()) {
+          area.push(cell);
+          for (const neighbour of sideNeighbours(cell)) {
+            if (seen.has(cellKey(neighbour)) || !isOver(neighbour)) continue;
+            seen.add(cellKey(neighbour));
+            toVisit.push(neighbour);
+          }
+        }
+        areas.push(area.sort((a, b) => a.row - b.row || a.column - b.column));
+      }
+    }
+    return areas;
+  }
+
   /** Every Barrier's cell in row then column order, so the result never depends on placement order. */
   function barrierCells(): Cell[] {
     return [...barriers.values()].sort((a, b) => a.row - b.row || a.column - b.column);
@@ -498,13 +632,7 @@ export function createGig(venue: VenueConfiguration): Gig {
       columns: floor.columns,
       rows: floor.rows,
       isWalkable,
-      isFront: (cell) =>
-        [
-          { column: cell.column, row: cell.row - 1 },
-          { column: cell.column, row: cell.row + 1 },
-          { column: cell.column - 1, row: cell.row },
-          { column: cell.column + 1, row: cell.row },
-        ].some((neighbour) => regionContains(stage, neighbour)),
+      isFront: (cell) => sideNeighbours(cell).some((neighbour) => regionContains(stage, neighbour)),
     });
   }
 
@@ -553,13 +681,14 @@ export function createGig(venue: VenueConfiguration): Gig {
       walkTowardsStage(simulated);
       separateCrowd(simulated);
 
-      if (setElapsed >= venue.setLength - TIME_EPSILON) {
-        setElapsed = venue.setLength;
-        phase = "Complete";
-      } else {
-        admitArrivals();
-      }
+      const setOver = setElapsed >= venue.setLength - TIME_EPSILON;
+      if (setOver) setElapsed = venue.setLength;
+      else admitArrivals();
       measureCompression();
+      trackCrushes(simulated);
+
+      if (crushes.some((crush) => crush.severity >= venue.maxSeverity)) phase = "Shutdown";
+      else if (setOver) phase = "Complete";
     },
 
     snapshot() {
@@ -571,6 +700,7 @@ export function createGig(venue: VenueConfiguration): Gig {
         barrierSegmentsRemaining: venue.barrierAllowance - barriers.size,
         density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, settled }) => ({ id, position: { x, y }, compression, settled })),
+        crushes: crushes.map(({ id, cells, severity }) => ({ id, cells: [...cells], severity })),
       };
     },
   };
@@ -583,6 +713,16 @@ function refused(reason: PlanningRefusal): PlanningResult {
 /** The grid cell a point lies in. */
 function cellOf(point: Position): Cell {
   return { column: Math.floor(point.x), row: Math.floor(point.y) };
+}
+
+/** The four cells sharing a side with a cell. */
+function sideNeighbours({ column, row }: Cell): Cell[] {
+  return [
+    { column, row: row - 1 },
+    { column, row: row + 1 },
+    { column: column - 1, row },
+    { column: column + 1, row },
+  ];
 }
 
 function regionContains(region: CellRegion, cell: Cell): boolean {
