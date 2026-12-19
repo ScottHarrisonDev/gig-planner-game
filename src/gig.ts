@@ -127,8 +127,10 @@ export function createGig(venue: VenueConfiguration): Gig {
     step(dt) {
       if (phase !== "Running") return;
 
-      setElapsed += dt;
-      walkTowardsStage(dt);
+      // Only simulate the part of this step that falls inside the Set.
+      const simulated = Math.min(dt, venue.setLength - setElapsed);
+      setElapsed += simulated;
+      walkTowardsStage(simulated);
 
       if (setElapsed >= venue.setLength - TIME_EPSILON) {
         setElapsed = venue.setLength;

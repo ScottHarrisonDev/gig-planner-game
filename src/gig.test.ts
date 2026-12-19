@@ -146,6 +146,17 @@ describe("walking to the Stage", () => {
     expect(attendee?.position.y).toBeCloseTo(2.4); // Stage edge at row 2, plus the radius
   });
 
+  it("stops Attendees walking when the Set ends, even partway through a step", () => {
+    const gig = createGig(smallVenue({ capacity: 1, attendeeSpeed: 2, setLength: 1 }));
+    gig.openDoors();
+
+    gig.step(1.5); // overshoots the end of the Set by half a second
+
+    const [attendee] = gig.snapshot().attendees;
+    expect(gig.snapshot().phase).toBe("Complete");
+    expect(attendee?.position.y).toBeCloseTo(9.5); // 1s of walking, not 1.5s
+  });
+
   it("heads for the nearest part of a Stage that does not span the Venue", () => {
     const stage = { column: 6, row: 0, columns: 4, rows: 2 };
     const gig = createGig(
