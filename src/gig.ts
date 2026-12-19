@@ -32,6 +32,16 @@ export interface VenueConfiguration {
   readonly attendeeSpeed: number;
   /** Radius of an Attendee, in cells. */
   readonly attendeeRadius: number;
+  /**
+   * How far two Attendees may be squashed together, as a fraction of their diameter:
+   * their centres never come closer than `2 × attendeeRadius × (1 − maxCompression)`.
+   */
+  readonly maxCompression: number;
+  /**
+   * How quickly squashed Attendees spring back apart, per second. Higher values make
+   * the Crowd stiffer, so it compresses less under the same push.
+   */
+  readonly separationRate: number;
 }
 
 export type Phase = "Planning" | "Running" | "Complete";
@@ -46,6 +56,11 @@ export interface AttendeeSnapshot {
   readonly id: number;
   /** Centre of the Attendee, in cells. */
   readonly position: Position;
+  /**
+   * How squashed the Attendee is by their neighbours, from 0 (nobody pressing on them)
+   * to 1 (squashed as far as `maxCompression` allows).
+   */
+  readonly compression: number;
 }
 
 export interface GigSnapshot {
@@ -72,10 +87,30 @@ export interface Gig {
  */
 const TIME_EPSILON = 1e-9;
 
+/**
+ * Most passes of the hard no-overlap rule per step. Pushing one pair apart can squash
+ * another, so the rule repeats until nobody is too close or this limit is reached.
+ */
+const MAX_SEPARATION_PASSES = 32;
+
+/**
+ * The hard no-overlap rule pushes squashed Attendees this far (in cells) beyond the
+ * closest they may be, so that repeated passes settle comfortably inside the limit.
+ */
+const SEPARATION_SLACK = 1e-3;
+
+/**
+ * The fractional part of the golden ratio. Multiples of it spread evenly without
+ * repeating, so it gives each Attendee a fixed but well-spread arrival nudge and
+ * fallback push direction without any randomness.
+ */
+const GOLDEN_RATIO_FRACTION = 0.6180339887498949;
+
 interface Attendee {
   readonly id: number;
   x: number;
   y: number;
+  compression: number;
 }
 
 export function createGig(venue: VenueConfiguration): Gig {
@@ -83,23 +118,41 @@ export function createGig(venue: VenueConfiguration): Gig {
   let setElapsed = 0;
   const attendees: Attendee[] = [];
 
-  /** Admits every Attendee whose arrival time has been reached, up to Capacity. */
+  const diameter = 2 * venue.attendeeRadius;
+  /** The closest two Attendees' centres may ever be. */
+  const closestApproach = diameter * (1 - venue.maxCompression);
+  /** The most two Attendees may overlap: how far they can be squashed together. */
+  const maxOverlap = diameter - closestApproach;
+
+  /**
+   * Admits every Attendee whose arrival time has been reached, up to Capacity. An
+   * Attendee who is due waits outside until there is room for them at the Entrance.
+   */
   function admitArrivals(): void {
     while (
       attendees.length < venue.capacity &&
       attendees.length * venue.arrivalInterval <= setElapsed + TIME_EPSILON
     ) {
-      attendees.push({
-        id: attendees.length,
-        x: venue.entrance.column + 0.5,
-        y: venue.entrance.row + 0.5,
-      });
+      const arrival = arrivalPoint(attendees.length);
+      if (attendees.some((other) => distanceBetween(other, arrival) < diameter)) return;
+      attendees.push({ id: attendees.length, ...arrival, compression: 0 });
     }
   }
 
   /**
+   * Where the Attendee with this id comes in: the middle of the Entrance cell, nudged
+   * sideways by a fixed per-Attendee amount so that arrivals don't line up exactly.
+   */
+  function arrivalPoint(id: number): Position {
+    const fraction = (id * GOLDEN_RATIO_FRACTION) % 1;
+    const nudge = (fraction < 0.5 ? fraction : fraction - 1) * Math.max(0, 1 - diameter);
+    return { x: venue.entrance.column + 0.5 + nudge, y: venue.entrance.row + 0.5 };
+  }
+
+  /**
    * Moves every Attendee straight towards the nearest point of the Stage at a constant
-   * speed, stopping when their edge touches the Stage edge so they never step onto it.
+   * speed, stopping when their edge touches the Stage edge so they never step onto it,
+   * and never walking closer to another Attendee than the most they may be squashed.
    */
   function walkTowardsStage(dt: number): void {
     const { stage, attendeeRadius, attendeeSpeed } = venue;
@@ -111,10 +164,116 @@ export function createGig(venue: VenueConfiguration): Gig {
       const room = distance - attendeeRadius;
       if (room <= 0) continue;
 
-      const travel = Math.min(attendeeSpeed * dt, room);
-      attendee.x += (dx / distance) * travel;
-      attendee.y += (dy / distance) * travel;
+      const heading = { x: dx / distance, y: dy / distance };
+      const travel = Math.min(attendeeSpeed * dt, room, roomToWalk(attendee, heading));
+      attendee.x += heading.x * travel;
+      attendee.y += heading.y * travel;
     }
+  }
+
+  /** How far an Attendee can walk along `heading` before coming closer than `closestApproach` to anyone. */
+  function roomToWalk(walker: Attendee, heading: Position): number {
+    let room = Infinity;
+    for (const other of attendees) {
+      if (other === walker) continue;
+      room = Math.min(room, distanceUntilWithin(walker, heading, other, closestApproach));
+    }
+    return room;
+  }
+
+  /**
+   * Pushes overlapping Attendees apart. Overlap springs back gradually, so a pushing
+   * Crowd stays squashed, but no two Attendees are ever closer than `closestApproach`.
+   */
+  function separateCrowd(dt: number): void {
+    const springBack = 1 - Math.exp(-venue.separationRate * dt);
+    pushOverlappingPairsApart((overlap) => overlap * springBack);
+    for (let pass = 0; pass < MAX_SEPARATION_PASSES; pass++) {
+      const pushed = pushOverlappingPairsApart((overlap) => overlap - maxOverlap + SEPARATION_SLACK);
+      if (!pushed) return;
+    }
+  }
+
+  /**
+   * Calls `visit` for every pair of Attendees who overlap, each pair once, in a fixed
+   * order, with how far they overlap and the distance between their centres.
+   */
+  function forEachOverlappingPair(
+    visit: (a: Attendee, b: Attendee, overlap: number, distance: number) => void,
+  ): void {
+    for (let i = 0; i < attendees.length; i++) {
+      const a = attendees[i]!;
+      for (let j = i + 1; j < attendees.length; j++) {
+        const b = attendees[j]!;
+        const distance = distanceBetween(a, b);
+        const overlap = diameter - distance;
+        if (overlap > 0) visit(a, b, overlap, distance);
+      }
+    }
+  }
+
+  /**
+   * Moves each pair of overlapping Attendees apart along the line between them by the
+   * (positive) amount `correction` returns, keeping both on the Floor. Returns whether
+   * anyone was moved.
+   */
+  function pushOverlappingPairsApart(correction: (overlap: number) => number): boolean {
+    let pushed = false;
+    forEachOverlappingPair((a, b, overlap, distance) => {
+      const push = correction(overlap);
+      if (push <= 0) return;
+      pushed = true;
+
+      const direction = separationDirection(a, b, distance);
+      a.x -= (direction.x * push) / 2;
+      a.y -= (direction.y * push) / 2;
+      b.x += (direction.x * push) / 2;
+      b.y += (direction.y * push) / 2;
+      keepOnFloor(a);
+      keepOnFloor(b);
+    });
+    return pushed;
+  }
+
+  /** Moves an Attendee back inside the Venue and off the Stage if a push has put them there. */
+  function keepOnFloor(attendee: Attendee): void {
+    const { attendeeRadius: radius, floor, stage } = venue;
+    attendee.x = clamp(attendee.x, radius, floor.columns - radius);
+    attendee.y = clamp(attendee.y, radius, floor.rows - radius);
+
+    const nearest = nearestPointInRegion(attendee, stage);
+    const distance = distanceBetween(attendee, nearest);
+    if (distance >= radius) return;
+    if (distance > 0) {
+      attendee.x = nearest.x + ((attendee.x - nearest.x) / distance) * radius;
+      attendee.y = nearest.y + ((attendee.y - nearest.y) / distance) * radius;
+      return;
+    }
+    // The centre is on the Stage itself: step out over the nearest Stage edge.
+    const exits = [
+      { x: stage.column - radius, y: attendee.y },
+      { x: stage.column + stage.columns + radius, y: attendee.y },
+      { x: attendee.x, y: stage.row - radius },
+      { x: attendee.x, y: stage.row + stage.rows + radius },
+    ].filter((exit) => exit.x >= radius && exit.x <= floor.columns - radius && exit.y >= radius && exit.y <= floor.rows - radius);
+    // With no exit inside the Venue there is nowhere better to go, so stay put.
+    const exit = exits.reduce(
+      (best, candidate) =>
+        distanceBetween(attendee, candidate) < distanceBetween(attendee, best) ? candidate : best,
+      exits[0] ?? attendee,
+    );
+    attendee.x = exit.x;
+    attendee.y = exit.y;
+  }
+
+  /** Records how squashed each Attendee is by the neighbour pressing hardest on them. */
+  function measureCompression(): void {
+    for (const attendee of attendees) attendee.compression = 0;
+    forEachOverlappingPair((a, b, overlap) => {
+      const compression = Math.min(1, overlap / maxOverlap);
+      a.compression = Math.max(a.compression, compression);
+      b.compression = Math.max(b.compression, compression);
+    });
   }
 
   return {
@@ -131,13 +290,15 @@ export function createGig(venue: VenueConfiguration): Gig {
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
       walkTowardsStage(simulated);
+      separateCrowd(simulated);
 
       if (setElapsed >= venue.setLength - TIME_EPSILON) {
         setElapsed = venue.setLength;
         phase = "Complete";
-        return;
+      } else {
+        admitArrivals();
       }
-      admitArrivals();
+      measureCompression();
     },
 
     snapshot() {
@@ -145,10 +306,36 @@ export function createGig(venue: VenueConfiguration): Gig {
         phase,
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
-        attendees: attendees.map(({ id, x, y }) => ({ id, position: { x, y } })),
+        attendees: attendees.map(({ id, x, y, compression }) => ({ id, position: { x, y }, compression })),
       };
     },
   };
+}
+
+/**
+ * How far a point can travel from `from` along the unit vector `heading` before it comes
+ * within `limit` of `other`. Infinity if it never does; 0 if it is already that close and
+ * the move would bring it closer still.
+ */
+function distanceUntilWithin(from: Position, heading: Position, other: Position, limit: number): number {
+  const wx = from.x - other.x;
+  const wy = from.y - other.y;
+  const approach = wx * heading.x + wy * heading.y;
+  if (approach >= 0) return Infinity; // moving away from `other`
+  const discriminant = approach * approach - (wx * wx + wy * wy - limit * limit);
+  if (discriminant < 0) return Infinity; // passes by without coming that close
+  return Math.max(0, -approach - Math.sqrt(discriminant));
+}
+
+/** The unit direction from `a` to `b`, with a fixed fallback when they sit exactly on top of each other. */
+function separationDirection(a: Attendee, b: Attendee, distance: number): Position {
+  if (distance > 0) return { x: (b.x - a.x) / distance, y: (b.y - a.y) / distance };
+  const angle = (a.id + b.id) * GOLDEN_RATIO_FRACTION * 2 * Math.PI;
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+function distanceBetween(a: Position, b: Position): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
 function nearestPointInRegion(point: Position, region: CellRegion): Position {

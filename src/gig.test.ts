@@ -12,6 +12,8 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     setLength: 60,
     attendeeSpeed: 2,
     attendeeRadius: 0.4,
+    maxCompression: 0.3,
+    separationRate: 20,
     ...overrides,
   };
 }
@@ -185,19 +187,77 @@ describe("walking to the Stage", () => {
   });
 });
 
+/** Every pair of items, each pair once. */
+function pairs<T>(items: readonly T[]): [T, T][] {
+  const result: [T, T][] = [];
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) result.push([items[i]!, items[j]!]);
+  }
+  return result;
+}
+
+describe("the soft-body Crowd", () => {
+  it("never lets Attendees overlap beyond the allowed compression", () => {
+    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, maxCompression: 0.3 });
+    const gig = createGig(venue);
+    gig.openDoors();
+    const closest = 2 * 0.4 * (1 - 0.3);
+
+    for (let i = 0; i < 400; i++) {
+      gig.step(0.1);
+      for (const [a, b] of pairs(gig.snapshot().attendees)) {
+        const distance = Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y);
+        expect(distance).toBeGreaterThanOrEqual(closest - 1e-9);
+      }
+    }
+    expect(gig.snapshot().attendees).toHaveLength(40);
+  });
+
+  it("squashes Attendees who are pushed against the Stage by the Crowd behind them", () => {
+    const venue = smallVenue({
+      floor: { columns: 4, rows: 12 },
+      stage: { column: 0, row: 0, columns: 4, rows: 2 },
+      entrance: { column: 2, row: 11 },
+      capacity: 30,
+      arrivalInterval: 0.2,
+    });
+    const gig = createGig(venue);
+    gig.openDoors();
+
+    stepTimes(gig, 200); // 20s: everyone has arrived and packed in against the Stage
+
+    const { attendees } = gig.snapshot();
+    const frontRow = attendees.filter((attendee) => attendee.position.y < 3);
+    expect(frontRow.length).toBeGreaterThan(0);
+    for (const attendee of frontRow) expect(attendee.compression).toBeGreaterThan(0);
+  });
+
+  it("leaves Attendees with space around them uncompressed", () => {
+    const gig = createGig(smallVenue({ capacity: 5, arrivalInterval: 1, attendeeSpeed: 2 }));
+    gig.openDoors();
+
+    for (let i = 0; i < 40; i++) {
+      gig.step(0.1);
+      for (const attendee of gig.snapshot().attendees) expect(attendee.compression).toBe(0);
+    }
+    expect(gig.snapshot().attendees).toHaveLength(5);
+  });
+});
+
 describe("determinism", () => {
   it("produces identical snapshots for two runs of the same Venue", () => {
-    const venue = smallVenue({ capacity: 15, arrivalInterval: 0.4, setLength: 12 });
+    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, setLength: 30 });
     const first = createGig(venue);
     const second = createGig(venue);
     first.openDoors();
     second.openDoors();
 
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 900; i++) {
       first.step(1 / 60);
       second.step(1 / 60);
       expect(second.snapshot()).toEqual(first.snapshot());
     }
     expect(first.snapshot().attendees.length).toBeGreaterThan(1);
+    expect(first.snapshot().attendees.some((attendee) => attendee.compression > 0)).toBe(true);
   });
 });

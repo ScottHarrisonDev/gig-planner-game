@@ -74,13 +74,27 @@ function drawEntrance(p: p5, venue: VenueConfiguration): void {
   p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
 }
 
+/** Colour of an Attendee with nobody pressing on them. */
+const RELAXED_COLOUR = [240, 200, 80] as const;
+/** Colour of an Attendee squashed as far as they can be. */
+const SQUASHED_COLOUR = [230, 50, 40] as const;
+
+/**
+ * Draws each Attendee as a circle that shrinks and turns from yellow to red as they
+ * are compressed, so the player can see pressure building in the Crowd.
+ */
 function drawAttendees(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
   const diameter = venue.attendeeRadius * 2 * CELL_SIZE;
   p.stroke(20);
   p.strokeWeight(1);
-  p.fill(240, 200, 80);
-  for (const attendee of snapshot.attendees) {
-    p.circle(attendee.position.x * CELL_SIZE, attendee.position.y * CELL_SIZE, diameter);
+  for (const { position, compression } of snapshot.attendees) {
+    p.fill(
+      p.lerp(RELAXED_COLOUR[0], SQUASHED_COLOUR[0], compression),
+      p.lerp(RELAXED_COLOUR[1], SQUASHED_COLOUR[1], compression),
+      p.lerp(RELAXED_COLOUR[2], SQUASHED_COLOUR[2], compression),
+    );
+    const squashed = diameter * (1 - compression * venue.maxCompression);
+    p.circle(position.x * CELL_SIZE, position.y * CELL_SIZE, squashed);
   }
 }
 

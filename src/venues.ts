@@ -10,4 +10,6 @@ export const clubVenue: VenueConfiguration = {
   setLength: 90,
   attendeeSpeed: 2.5,
   attendeeRadius: 0.35,
+  maxCompression: 0.3,
+  separationRate: 20,
 };

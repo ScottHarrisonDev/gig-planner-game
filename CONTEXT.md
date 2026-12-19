@@ -59,6 +59,10 @@ The total number of Attendees who will arrive during a Gig.
 **Set**:
 The fixed length of time the Act performs. It starts when the Entrance opens, and reaching its end without a Shutdown completes the Gig.
 
+**Compression**:
+How far one Attendee is being squashed by their neighbours, from none up to the most an Attendee can be squashed. Attendees never pass through each other, but they compress when pushed.
+_Avoid_: Squish, overlap
+
 **Density**:
 How tightly packed Attendees are in a given area of the Floor, measured by how much they are being squashed together by pressure from behind.
 
