@@ -335,35 +335,77 @@ describe("Barriers", () => {
     expect(closestToBarrier).toBeCloseTo(0.4); // the Crowd really was held up against the Barriers
   });
 
-  it("never lets an Attendee squeeze into the corners of a Barrier cup the Crowd pushes into", () => {
-    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 8 });
+  it("never lets an Attendee through a Barrier while the Crowd squeezes through a one-cell gap", () => {
+    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 9 });
     const gig = createGig(venue);
-    // A cup open at the bottom, facing the Entrance, so the Crowd piles into its corners.
-    const cup = [
-      { column: 3, row: 5 }, { column: 4, row: 5 }, { column: 5, row: 5 }, { column: 6, row: 5 },
-      { column: 3, row: 6 }, { column: 6, row: 6 },
-      { column: 3, row: 7 }, { column: 6, row: 7 },
-    ];
-    for (const cell of cup) expect(gig.placeBarrier(cell)).toEqual({ accepted: true });
+    // A line across row 6 with a gap only at column 5, so the Crowd queues and presses against its edges.
+    const barrierLine = [0, 1, 2, 3, 4, 6, 7, 8, 9].map((column) => ({ column, row: 6 }));
+    for (const cell of barrierLine) expect(gig.placeBarrier(cell)).toEqual({ accepted: true });
     gig.openDoors();
 
+    let closestToBarrier = Infinity;
     for (let i = 0; i < 300; i++) {
       gig.step(0.1);
       for (const attendee of gig.snapshot().attendees) {
-        for (const cell of cup) {
+        for (const cell of barrierLine) {
           const distance = distanceToRegion(attendee.position, { ...cell, columns: 1, rows: 1 });
           expect(distance).toBeGreaterThanOrEqual(0.4 - 1e-9);
+          closestToBarrier = Math.min(closestToBarrier, distance);
         }
       }
     }
+    expect(closestToBarrier).toBeCloseTo(0.4); // the Crowd really was pressed against the Barriers
+    const throughTheGap = gig.snapshot().attendees.filter((attendee) => attendee.position.y < 6);
+    expect(throughTheGap.length).toBeGreaterThan(0);
+  });
+});
+
+describe("routing around Barriers", () => {
+  it("routes Attendees through a gap in a line of Barriers to the Stage edge", () => {
+    const venue = smallVenue({ capacity: 3, arrivalInterval: 1, barrierAllowance: 8 });
+    const gig = createGig(venue);
+    // A line across row 6 with a gap at columns 8 and 9, away from the Entrance at column 5.
+    for (let column = 0; column < 8; column++) {
+      expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
+    }
+    gig.openDoors();
+
+    stepTimes(gig, 300); // 30s
+
+    const { attendees } = gig.snapshot();
+    expect(attendees).toHaveLength(3);
+    for (const attendee of attendees) {
+      expect(distanceToRegion(attendee.position, venue.stage)).toBeLessThan(0.45);
+    }
+  });
+
+  it("refuses a Barrier that would cut the Entrance off from the front of the Floor", () => {
+    const gig = createGig(smallVenue({ barrierAllowance: 10 }));
+    for (let column = 0; column < 9; column++) gig.placeBarrier({ column, row: 6 });
+
+    expect(gig.placeBarrier({ column: 9, row: 6 })).toEqual({ accepted: false, reason: "seals-entrance" });
+    expect(gig.snapshot().barriers).toHaveLength(9);
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(1);
+  });
+
+  it("allows Barriers that seal off a pocket nobody needs to reach", () => {
+    const gig = createGig(smallVenue({ barrierAllowance: 3 }));
+
+    // Encloses the cell at column 0, row 5 against the left side of the Venue.
+    expect(gig.placeBarrier({ column: 0, row: 4 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 1, row: 5 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 0, row: 6 })).toEqual({ accepted: true });
   });
 });
 
 describe("determinism", () => {
-  it("produces identical snapshots for two runs of the same Venue", () => {
-    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, setLength: 30 });
+  it("produces identical snapshots for two runs of the same Venue and Barrier layout", () => {
+    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, setLength: 30, barrierAllowance: 6 });
     const first = createGig(venue);
     const second = createGig(venue);
+    for (const gig of [first, second]) {
+      for (const column of [1, 2, 3, 6, 7, 8]) gig.placeBarrier({ column, row: 6 });
+    }
     first.openDoors();
     second.openDoors();
 

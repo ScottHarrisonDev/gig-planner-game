@@ -5,6 +5,8 @@
  * so the Stage sits at the top of the Venue (small y) and the Entrance at the bottom.
  */
 
+import { computeFlowField, type FlowField } from "./flow-field";
+
 export interface Cell {
   readonly column: number;
   readonly row: number;
@@ -78,7 +80,9 @@ export type PlanningRefusal =
   /** There is no Barrier on the cell to remove. */
   | "no-barrier"
   /** The doors have opened, so the Barriers are locked. */
-  | "not-planning";
+  | "not-planning"
+  /** The Barrier would leave no way from the Entrance to the front of the Floor. */
+  | "seals-entrance";
 
 export interface GigSnapshot {
   readonly phase: Phase;
@@ -152,6 +156,11 @@ export function createGig(venue: VenueConfiguration): Gig {
   const barriers = new Map<string, Cell>();
   /** Everything Attendees cannot enter: the Stage and, once the doors open, every Barrier. */
   let obstacles: CellRegion[] = [venue.stage];
+  /**
+   * The way to the front of the Floor around the Barriers. It starts with no Barriers
+   * and is worked out again for the final layout when the Planning Phase ends.
+   */
+  let flowField: FlowField = flowFieldAround(barriers);
 
   const diameter = 2 * venue.attendeeRadius;
   /** The closest two Attendees' centres may ever be. */
@@ -185,22 +194,33 @@ export function createGig(venue: VenueConfiguration): Gig {
   }
 
   /**
-   * Moves every Attendee straight towards the nearest point of the Stage at a constant
-   * speed, stopping when their edge touches the Stage edge so they never step onto it,
-   * and never walking closer to another Attendee than the most they may be squashed.
+   * Moves every Attendee at a constant speed towards the Stage. Away from the front of
+   * the Floor they follow the flow field around the Barriers, heading for the middle of
+   * the next cell on the way. At the front they head straight for the nearest point of
+   * the Stage, stopping when their edge touches it so they never step onto it. Nobody
+   * walks closer to another Attendee than the most they may be squashed.
    */
   function walkTowardsStage(dt: number): void {
     const { stage, attendeeRadius, attendeeSpeed } = venue;
     for (const attendee of attendees) {
-      const target = nearestPointInRegion(attendee, stage);
-      const dx = target.x - attendee.x;
-      const dy = target.y - attendee.y;
-      const distance = Math.hypot(dx, dy);
-      const room = distance - attendeeRadius;
-      if (room <= 0) continue;
+      const next = flowField.nextCell(cellOf(attendee));
+      let target: Position;
+      /** How far the Attendee may go before reaching where they are heading. */
+      let roomAhead: number;
+      if (next) {
+        // Following the flow field: head for the middle of the next cell and walk on through it.
+        target = { x: next.column + 0.5, y: next.row + 0.5 };
+        roomAhead = Infinity;
+      } else {
+        // At the front of the Floor: head for the Stage and stop when touching its edge.
+        target = nearestPointInRegion(attendee, stage);
+        roomAhead = distanceBetween(attendee, target) - attendeeRadius;
+      }
+      const distance = distanceBetween(attendee, target);
+      if (roomAhead <= 0 || distance === 0) continue;
 
-      const heading = { x: dx / distance, y: dy / distance };
-      const travel = Math.min(attendeeSpeed * dt, room, roomToWalk(attendee, heading));
+      const heading = { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance };
+      const travel = Math.min(attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
       attendee.x += heading.x * travel;
       attendee.y += heading.y * travel;
       keepOnFloor(attendee);
@@ -332,16 +352,31 @@ export function createGig(venue: VenueConfiguration): Gig {
     return [...barriers.values()].sort((a, b) => a.row - b.row || a.column - b.column);
   }
 
+  /** The flow field to the front of the Floor for a given set of Barriers. */
+  function flowFieldAround(barrierSet: ReadonlyMap<string, Cell>): FlowField {
+    const { floor, stage } = venue;
+    const isWalkable = (cell: Cell) => isFloorCell(cell) && !barrierSet.has(cellKey(cell));
+    return computeFlowField({
+      columns: floor.columns,
+      rows: floor.rows,
+      isWalkable,
+      isFront: (cell) =>
+        [
+          { column: cell.column, row: cell.row - 1 },
+          { column: cell.column, row: cell.row + 1 },
+          { column: cell.column - 1, row: cell.row },
+          { column: cell.column + 1, row: cell.row },
+        ].some((neighbour) => regionContains(stage, neighbour)),
+    });
+  }
+
   /** Whether a cell is a whole grid cell inside the Venue and not part of the Stage. */
   function isFloorCell({ column, row }: Cell): boolean {
     const { floor, stage } = venue;
     const inVenue =
       Number.isInteger(column) && Number.isInteger(row) &&
       column >= 0 && column < floor.columns && row >= 0 && row < floor.rows;
-    const onStage =
-      column >= stage.column && column < stage.column + stage.columns &&
-      row >= stage.row && row < stage.row + stage.rows;
-    return inVenue && !onStage;
+    return inVenue && !regionContains(stage, { column, row });
   }
 
   return {
@@ -350,7 +385,10 @@ export function createGig(venue: VenueConfiguration): Gig {
       if (!isFloorCell(cell)) return refused("out-of-bounds");
       if (barriers.has(cellKey(cell)) || sameCell(cell, venue.entrance)) return refused("cell-occupied");
       if (barriers.size >= venue.barrierAllowance) return refused("no-segments-left");
-      barriers.set(cellKey(cell), { column: cell.column, row: cell.row });
+      const barrier = { column: cell.column, row: cell.row };
+      const withBarrier = new Map(barriers).set(cellKey(barrier), barrier);
+      if (!flowFieldAround(withBarrier).reachesFront(venue.entrance)) return refused("seals-entrance");
+      barriers.set(cellKey(barrier), barrier);
       return { accepted: true };
     },
 
@@ -364,6 +402,7 @@ export function createGig(venue: VenueConfiguration): Gig {
       if (phase !== "Planning") return;
       phase = "Running";
       obstacles = [venue.stage, ...barrierCells().map((cell) => ({ ...cell, columns: 1, rows: 1 }))];
+      flowField = flowFieldAround(barriers);
       admitArrivals();
     },
 
@@ -400,6 +439,18 @@ export function createGig(venue: VenueConfiguration): Gig {
 
 function refused(reason: PlanningRefusal): PlanningResult {
   return { accepted: false, reason };
+}
+
+/** The grid cell a point lies in. */
+function cellOf(point: Position): Cell {
+  return { column: Math.floor(point.x), row: Math.floor(point.y) };
+}
+
+function regionContains(region: CellRegion, cell: Cell): boolean {
+  return (
+    cell.column >= region.column && cell.column < region.column + region.columns &&
+    cell.row >= region.row && cell.row < region.row + region.rows
+  );
 }
 
 function sameCell(a: Cell, b: Cell): boolean {

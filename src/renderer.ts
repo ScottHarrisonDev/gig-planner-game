@@ -17,6 +17,7 @@ const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
   "out-of-bounds": "Barriers can only go on the Floor.",
   "no-barrier": "There is no Barrier there to remove.",
   "not-planning": "The doors are open: Barriers are locked.",
+  "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
 };
 
 /**
