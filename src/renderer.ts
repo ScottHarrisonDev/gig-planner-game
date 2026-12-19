@@ -1,0 +1,106 @@
+import p5 from "p5";
+import type { Gig, GigSnapshot, VenueConfiguration } from "./gig";
+
+/** Size of one grid cell on screen, in pixels. */
+const CELL_SIZE = 20;
+/** Height of the status bar under the Venue, in pixels. */
+const STATUS_HEIGHT = 36;
+/** The Gig always advances by this fixed timestep, however fast the browser draws. */
+const FIXED_TIMESTEP = 1 / 60;
+/** Cap on real time handled in one frame, so a stalled tab doesn't trigger a burst of steps. */
+const MAX_FRAME_TIME = 0.25;
+
+/**
+ * A thin p5.js layer: it draws the Gig's snapshot and steps the Gig with a
+ * fixed-timestep accumulator. It holds no game rules.
+ */
+export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLElement): p5 {
+  return new p5((p: p5) => {
+    let accumulator = 0;
+
+    p.setup = () => {
+      p.createCanvas(venue.floor.columns * CELL_SIZE, venue.floor.rows * CELL_SIZE + STATUS_HEIGHT);
+    };
+
+    p.draw = () => {
+      accumulator += Math.min(p.deltaTime / 1000, MAX_FRAME_TIME);
+      while (accumulator >= FIXED_TIMESTEP) {
+        gig.step(FIXED_TIMESTEP);
+        accumulator -= FIXED_TIMESTEP;
+      }
+
+      const snapshot = gig.snapshot();
+      p.background(17);
+      drawFloor(p, venue);
+      drawStage(p, venue);
+      drawEntrance(p, venue);
+      drawAttendees(p, venue, snapshot);
+      drawStatus(p, venue, snapshot);
+    };
+  }, container);
+}
+
+function drawFloor(p: p5, venue: VenueConfiguration): void {
+  const { columns, rows } = venue.floor;
+  p.noStroke();
+  p.fill(38, 38, 46);
+  p.rect(0, 0, columns * CELL_SIZE, rows * CELL_SIZE);
+
+  p.stroke(52, 52, 62);
+  p.strokeWeight(1);
+  for (let column = 0; column <= columns; column++) {
+    p.line(column * CELL_SIZE, 0, column * CELL_SIZE, rows * CELL_SIZE);
+  }
+  for (let row = 0; row <= rows; row++) {
+    p.line(0, row * CELL_SIZE, columns * CELL_SIZE, row * CELL_SIZE);
+  }
+}
+
+function drawStage(p: p5, venue: VenueConfiguration): void {
+  const { column, row, columns, rows } = venue.stage;
+  p.noStroke();
+  p.fill(120, 60, 160);
+  p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, rows * CELL_SIZE);
+  p.fill(240);
+  p.textAlign(p.CENTER, p.CENTER);
+  p.textSize(14);
+  p.text("STAGE", (column + columns / 2) * CELL_SIZE, (row + rows / 2) * CELL_SIZE);
+}
+
+function drawEntrance(p: p5, venue: VenueConfiguration): void {
+  const { column, row } = venue.entrance;
+  p.noStroke();
+  p.fill(60, 170, 90);
+  p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+}
+
+function drawAttendees(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
+  const diameter = venue.attendeeRadius * 2 * CELL_SIZE;
+  p.stroke(20);
+  p.strokeWeight(1);
+  p.fill(240, 200, 80);
+  for (const attendee of snapshot.attendees) {
+    p.circle(attendee.position.x * CELL_SIZE, attendee.position.y * CELL_SIZE, diameter);
+  }
+}
+
+function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
+  const top = venue.floor.rows * CELL_SIZE;
+  p.noStroke();
+  p.fill(230);
+  p.textSize(14);
+  p.textAlign(p.LEFT, p.CENTER);
+  p.text(`${snapshot.phase}`, 10, top + STATUS_HEIGHT / 2);
+
+  p.textAlign(p.CENTER, p.CENTER);
+  p.text(`Attendees ${snapshot.attendees.length}/${venue.capacity}`, p.width / 2, top + STATUS_HEIGHT / 2);
+
+  p.textAlign(p.RIGHT, p.CENTER);
+  p.text(`Set ${formatTime(snapshot.setRemaining)}`, p.width - 10, top + STATUS_HEIGHT / 2);
+}
+
+function formatTime(seconds: number): string {
+  const whole = Math.ceil(seconds);
+  const minutes = Math.floor(whole / 60);
+  return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
+}
