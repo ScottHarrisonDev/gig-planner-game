@@ -91,3 +91,9 @@ The part of a Gig before the Entrance opens, when the player places Barriers.
 **Barrier**:
 A fixed obstacle, one grid cell long, that the player places on the Floor to steer Attendees. Each Gig allows only a limited number, and no layout may cut the Entrance off from the front of the Floor.
 _Avoid_: Fence, wall
+
+**Retry**:
+Going back from the end of a Gig (Shutdown or Complete) to the Planning Phase with the same Barriers, to play the Set again.
+
+**Reset**:
+Going back from the end of a Gig to the Planning Phase with every Barrier cleared and the full allowance restored.

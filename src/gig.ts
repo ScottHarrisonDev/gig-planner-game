@@ -198,6 +198,17 @@ export interface Gig {
   removeBarrier(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
   openDoors(): void;
+  /**
+   * From the end of a Gig (Shutdown or Complete), goes back to the Planning Phase with
+   * the Barrier layout kept, clearing the Crowd, Crushes, Enjoyment and Set time. Does
+   * nothing before the Gig has ended.
+   */
+  retry(): void;
+  /**
+   * Like `retry`, but also clears every Barrier, restoring the full allowance. Does
+   * nothing before the Gig has ended.
+   */
+  reset(): void;
   /** Advances the simulation by `dt` seconds. Does nothing unless the Gig is Running. */
   step(dt: number): void;
   snapshot(): GigSnapshot;
@@ -276,20 +287,34 @@ interface Attendee {
 }
 
 export function createGig(venue: VenueConfiguration): Gig {
-  let phase: Phase = "Planning";
-  let setElapsed = 0;
-  const attendees: Attendee[] = [];
   /** Barriers keyed by `cellKey`, so each cell holds at most one. */
   const barriers = new Map<string, Cell>();
+  const attendees: Attendee[] = [];
+  // Everything else belongs to one Set: `returnToPlanning` gives it its starting value,
+  // both now and on a retry or reset, so nothing from one Set carries into the next.
+  let phase!: Phase;
+  let setElapsed!: number;
   /** Everything Attendees cannot enter: the Stage and, once the doors open, every Barrier. */
-  let obstacles: CellRegion[] = [venue.stage];
+  let obstacles!: CellRegion[];
   /**
-   * The way to the front of the Floor around the Barriers. It starts with no Barriers
-   * and is worked out again for the final layout when the Planning Phase ends.
+   * The way to the front of the Floor around the Barriers. It is worked out for the
+   * layout at the start of the Planning Phase, and again for the final layout when it ends.
    */
-  let flowField: FlowField = flowFieldAround(barriers);
-  let crushes: Crush[] = [];
-  let nextCrushId = 0;
+  let flowField!: FlowField;
+  let crushes!: Crush[];
+  let nextCrushId!: number;
+
+  /** Goes to the Planning Phase with the Barriers as they are and nothing left from any earlier Set. */
+  function returnToPlanning(): void {
+    phase = "Planning";
+    setElapsed = 0;
+    attendees.length = 0;
+    obstacles = [venue.stage];
+    flowField = flowFieldAround(barriers);
+    crushes = [];
+    nextCrushId = 0;
+  }
+  returnToPlanning();
 
   const diameter = 2 * venue.attendeeRadius;
   /** The closest two Attendees' centres may ever be. */
@@ -751,6 +776,16 @@ export function createGig(venue: VenueConfiguration): Gig {
       admitArrivals();
     },
 
+    retry() {
+      if (hasEnded(phase)) returnToPlanning();
+    },
+
+    reset() {
+      if (!hasEnded(phase)) return;
+      barriers.clear();
+      returnToPlanning();
+    },
+
     step(dt) {
       if (phase !== "Running") return;
 
@@ -792,6 +827,11 @@ export function createGig(venue: VenueConfiguration): Gig {
       };
     },
   };
+}
+
+/** Whether a Gig in this Phase has ended, in a Shutdown or Complete. */
+export function hasEnded(phase: Phase): boolean {
+  return phase === "Shutdown" || phase === "Complete";
 }
 
 function refused(reason: PlanningRefusal): PlanningResult {

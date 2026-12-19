@@ -810,3 +810,124 @@ function isConnected(cells: readonly Cell[]): boolean {
   }
   return reached.size === cells.length;
 }
+
+describe("retry and reset", () => {
+  /** A Gig with two Barriers placed that has been played through to a Shutdown. */
+  function playedToShutdown(): Gig {
+    const gig = createGig(wideVenue());
+    gig.placeBarrier({ column: 2, row: 12 });
+    gig.placeBarrier({ column: 13, row: 12 });
+    gig.openDoors();
+    runWhileRunning(gig, () => {});
+    expect(gig.snapshot().phase).toBe("Shutdown");
+    return gig;
+  }
+
+  it("retry returns to the Planning Phase with the same Barriers and segments remaining, and nothing else left over", () => {
+    const gig = playedToShutdown();
+
+    gig.retry();
+
+    const snapshot = gig.snapshot();
+    expect(snapshot.phase).toBe("Planning");
+    expect(snapshot.barriers).toEqual([{ column: 2, row: 12 }, { column: 13, row: 12 }]);
+    expect(snapshot.barrierSegmentsRemaining).toBe(10);
+    expect(snapshot.attendees).toEqual([]);
+    expect(snapshot.crushes).toEqual([]);
+    expect(snapshot.enjoyment).toBe(0);
+    expect(snapshot.setElapsed).toBe(0);
+    expect(snapshot.score).toBeNull();
+  });
+
+  it("reset returns to the Planning Phase with no Barriers and the full allowance, and nothing else left over", () => {
+    const gig = playedToShutdown();
+
+    gig.reset();
+
+    const snapshot = gig.snapshot();
+    expect(snapshot.phase).toBe("Planning");
+    expect(snapshot.barriers).toEqual([]);
+    expect(snapshot.barrierSegmentsRemaining).toBe(12);
+    expect(snapshot.attendees).toEqual([]);
+    expect(snapshot.crushes).toEqual([]);
+    expect(snapshot.enjoyment).toBe(0);
+    expect(snapshot.setElapsed).toBe(0);
+  });
+
+  it("lets the player plan again after a retry or reset", () => {
+    const gig = playedToShutdown();
+    gig.retry();
+
+    expect(gig.removeBarrier({ column: 2, row: 12 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 5, row: 9 })).toEqual({ accepted: true });
+
+    const other = playedToShutdown();
+    other.reset();
+    expect(other.placeBarrier({ column: 5, row: 9 })).toEqual({ accepted: true });
+  });
+
+  it("can be used after a Complete Gig too", () => {
+    const venue = smallVenue({ setLength: 2 });
+    const gig = createGig(venue);
+    gig.placeBarrier({ column: 4, row: 6 });
+    gig.openDoors();
+    runWhileRunning(gig, () => {});
+    expect(gig.snapshot().phase).toBe("Complete");
+
+    gig.retry();
+
+    expect(gig.snapshot().phase).toBe("Planning");
+    expect(gig.snapshot().barriers).toEqual([{ column: 4, row: 6 }]);
+  });
+
+  it("does nothing until the Gig has ended", () => {
+    const gig = createGig(smallVenue());
+    gig.placeBarrier({ column: 4, row: 6 });
+    gig.reset();
+    expect(gig.snapshot().barriers).toEqual([{ column: 4, row: 6 }]);
+
+    gig.openDoors();
+    stepTimes(gig, 10);
+    const running = gig.snapshot();
+    gig.retry();
+    gig.reset();
+    expect(gig.snapshot()).toEqual(running);
+  });
+
+  it("plays the next Gig out identically to a fresh Gig with the same layout, after a retry", () => {
+    const venue = wideVenue();
+    const layout = [{ column: 2, row: 12 }, { column: 13, row: 12 }];
+    const retried = playedToShutdown();
+    retried.retry();
+    const fresh = createGig(venue);
+    for (const cell of layout) fresh.placeBarrier(cell);
+
+    expectIdenticalGigs(retried, fresh);
+  });
+
+  it("plays the next Gig out identically to a fresh Gig with the same layout, after a reset", () => {
+    const venue = wideVenue();
+    const layout = [{ column: 6, row: 9 }, { column: 9, row: 9 }];
+    const resetGig = playedToShutdown();
+    resetGig.reset();
+    const fresh = createGig(venue);
+    for (const gig of [resetGig, fresh]) {
+      for (const cell of layout) gig.placeBarrier(cell);
+    }
+
+    expectIdenticalGigs(resetGig, fresh);
+  });
+});
+
+/** Opens both Gigs' doors and steps them together to the end, checking every snapshot matches. */
+function expectIdenticalGigs(first: Gig, second: Gig): void {
+  expect(first.snapshot()).toEqual(second.snapshot());
+  first.openDoors();
+  second.openDoors();
+  while (first.snapshot().phase === "Running") {
+    first.step(0.1);
+    second.step(0.1);
+    expect(first.snapshot()).toEqual(second.snapshot());
+  }
+  expect(first.snapshot().attendees.length).toBeGreaterThan(1);
+}

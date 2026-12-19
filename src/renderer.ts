@@ -1,5 +1,5 @@
 import p5 from "p5";
-import type { Cell, Gig, GigSnapshot, PlanningRefusal, ScoreSnapshot, VenueConfiguration } from "./gig";
+import type { Cell, Gig, GigSnapshot, Phase, PlanningRefusal, ScoreSnapshot, VenueConfiguration } from "./gig";
 
 /** Size of one grid cell on screen, in pixels. */
 const CELL_SIZE = 20;
@@ -32,9 +32,16 @@ export interface GigView {
 /**
  * A thin p5.js layer: it draws the Gig's snapshot, turns clicks on the Floor into
  * planning calls, and steps the Gig with a fixed-timestep accumulator. It holds no
- * game rules. Pressing D also toggles the Density overlay.
+ * game rules. Pressing D also toggles the Density overlay. `onPhaseChange` is called
+ * with the Gig's Phase once at the start and again whenever it changes, so the page
+ * around the drawing can update its buttons.
  */
-export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLElement): GigView {
+export function renderGig(
+  gig: Gig,
+  venue: VenueConfiguration,
+  container: HTMLElement,
+  onPhaseChange: (phase: Phase) => void,
+): GigView {
   let showDensity = false;
   const view: GigView = {
     toggleDensityOverlay() {
@@ -46,6 +53,8 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLEl
     let accumulator = 0;
     /** The reason the last planning call was refused, shown until the next call is accepted. */
     let message = "";
+    /** The Phase last reported to `onPhaseChange`. */
+    let reportedPhase: Phase | null = null;
 
     p.setup = () => {
       p.createCanvas(venue.floor.columns * CELL_SIZE, venue.floor.rows * CELL_SIZE + STATUS_HEIGHT);
@@ -72,6 +81,10 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLEl
       }
 
       const snapshot = gig.snapshot();
+      if (snapshot.phase !== reportedPhase) {
+        reportedPhase = snapshot.phase;
+        onPhaseChange(snapshot.phase);
+      }
       if (snapshot.phase !== "Planning") message = "";
       p.background(17);
       drawFloor(p, venue, snapshot);
