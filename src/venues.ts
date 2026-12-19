@@ -13,4 +13,5 @@ export const clubVenue: VenueConfiguration = {
   maxCompression: 0.3,
   separationRate: 20,
   barrierAllowance: 12,
+  eagerness: 8,
 };

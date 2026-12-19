@@ -46,6 +46,11 @@ export interface VenueConfiguration {
   readonly separationRate: number;
   /** How many Barrier segments the player may place during the Planning Phase. */
   readonly barrierAllowance: number;
+  /**
+   * How long, in seconds, an Attendee keeps pushing towards the Stage while blocked
+   * before they Settle. The same for every Attendee in the MVP.
+   */
+  readonly eagerness: number;
 }
 
 export type Phase = "Planning" | "Running" | "Complete";
@@ -65,6 +70,8 @@ export interface AttendeeSnapshot {
    * to 1 (squashed as far as `maxCompression` allows).
    */
   readonly compression: number;
+  /** Whether the Attendee has stopped trying to advance and is watching the Set. */
+  readonly settled: boolean;
 }
 
 /** The outcome of a planning call: accepted, or refused with the reason why. */
@@ -128,6 +135,18 @@ const MAX_SEPARATION_PASSES = 32;
  */
 const SEPARATION_SLACK = 1e-3;
 
+/**
+ * An Attendee who covers less than this fraction of a full step's walk towards the
+ * Stage counts as blocked for that step, and loses Eagerness.
+ */
+const BLOCKED_PROGRESS = 0.5;
+
+/** The most a lined-up pair of Attendees' push apart is turned from the line between them, in radians. */
+const MAX_SEPARATION_TURN = 0.15;
+
+/** How close (in cells) two Attendees' x or y must be for them to count as lined up along the grid. */
+const LINED_UP_TOLERANCE = 1e-6;
+
 /** Most passes per push of stepping an Attendee out of obstacles, which can sit side by side. */
 const MAX_OBSTACLE_PASSES = 4;
 
@@ -146,6 +165,9 @@ interface Attendee {
   x: number;
   y: number;
   compression: number;
+  /** Seconds of being blocked the Attendee will still put up with before Settling. */
+  eagernessLeft: number;
+  settled: boolean;
 }
 
 export function createGig(venue: VenueConfiguration): Gig {
@@ -179,7 +201,13 @@ export function createGig(venue: VenueConfiguration): Gig {
     ) {
       const arrival = arrivalPoint(attendees.length);
       if (attendees.some((other) => distanceBetween(other, arrival) < diameter)) return;
-      attendees.push({ id: attendees.length, ...arrival, compression: 0 });
+      attendees.push({
+        id: attendees.length,
+        ...arrival,
+        compression: 0,
+        eagernessLeft: venue.eagerness,
+        settled: false,
+      });
     }
   }
 
@@ -194,37 +222,51 @@ export function createGig(venue: VenueConfiguration): Gig {
   }
 
   /**
-   * Moves every Attendee at a constant speed towards the Stage. Away from the front of
+   * Moves every Attendee who has not Settled at a constant speed towards the Stage. Away from the front of
    * the Floor they follow the flow field around the Barriers, heading for the middle of
    * the next cell on the way. At the front they head straight for the nearest point of
    * the Stage, stopping when their edge touches it so they never step onto it. Nobody
-   * walks closer to another Attendee than the most they may be squashed.
+   * walks closer to another Attendee than the most they may be squashed. An Attendee
+   * who is blocked loses Eagerness, and Settles when it runs out.
    */
   function walkTowardsStage(dt: number): void {
-    const { stage, attendeeRadius, attendeeSpeed } = venue;
     for (const attendee of attendees) {
-      const next = flowField.nextCell(cellOf(attendee));
-      let target: Position;
-      /** How far the Attendee may go before reaching where they are heading. */
-      let roomAhead: number;
-      if (next) {
-        // Following the flow field: head for the middle of the next cell and walk on through it.
-        target = { x: next.column + 0.5, y: next.row + 0.5 };
-        roomAhead = Infinity;
-      } else {
-        // At the front of the Floor: head for the Stage and stop when touching its edge.
-        target = nearestPointInRegion(attendee, stage);
-        roomAhead = distanceBetween(attendee, target) - attendeeRadius;
+      if (attendee.settled) continue;
+      const progress = walkOneStep(attendee, dt);
+      if (progress < BLOCKED_PROGRESS * venue.attendeeSpeed * dt) {
+        attendee.eagernessLeft -= dt;
+        if (attendee.eagernessLeft <= TIME_EPSILON) attendee.settled = true;
       }
-      const distance = distanceBetween(attendee, target);
-      if (roomAhead <= 0 || distance === 0) continue;
-
-      const heading = { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance };
-      const travel = Math.min(attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
-      attendee.x += heading.x * travel;
-      attendee.y += heading.y * travel;
-      keepOnFloor(attendee);
     }
+  }
+
+  /** Walks one Attendee one step towards the Stage. Returns how far they got towards it. */
+  function walkOneStep(attendee: Attendee, dt: number): number {
+    const { stage, attendeeRadius, attendeeSpeed } = venue;
+    const next = flowField.nextCell(cellOf(attendee));
+    let target: Position;
+    /** How far the Attendee may go before reaching where they are heading. */
+    let roomAhead: number;
+    if (next) {
+      // Following the flow field: head for the middle of the next cell and walk on through it.
+      target = { x: next.column + 0.5, y: next.row + 0.5 };
+      roomAhead = Infinity;
+    } else {
+      // At the front of the Floor: head for the Stage and stop when touching its edge.
+      target = nearestPointInRegion(attendee, stage);
+      roomAhead = distanceBetween(attendee, target) - attendeeRadius;
+    }
+    const distance = distanceBetween(attendee, target);
+    if (roomAhead <= 0 || distance === 0) return 0;
+
+    const heading = { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance };
+    const start = { x: attendee.x, y: attendee.y };
+    const travel = Math.min(attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
+    attendee.x += heading.x * travel;
+    attendee.y += heading.y * travel;
+    keepOnFloor(attendee);
+    // A Barrier can push the Attendee straight back, so measure where they actually got to.
+    return (attendee.x - start.x) * heading.x + (attendee.y - start.y) * heading.y;
   }
 
   /** How far an Attendee can walk along `heading` before coming closer than `closestApproach` to anyone. */
@@ -431,7 +473,7 @@ export function createGig(venue: VenueConfiguration): Gig {
         setRemaining: venue.setLength - setElapsed,
         barriers: barrierCells(),
         barrierSegmentsRemaining: venue.barrierAllowance - barriers.size,
-        attendees: attendees.map(({ id, x, y, compression }) => ({ id, position: { x, y }, compression })),
+        attendees: attendees.map(({ id, x, y, compression, settled }) => ({ id, position: { x, y }, compression, settled })),
       };
     },
   };
@@ -476,11 +518,30 @@ function distanceUntilWithin(from: Position, heading: Position, other: Position,
   return Math.max(0, -approach - Math.sqrt(discriminant));
 }
 
-/** The unit direction from `a` to `b`, with a fixed fallback when they sit exactly on top of each other. */
+/**
+ * The unit direction to push `b` away from `a`: the direction from `a` to `b`.
+ *
+ * Attendees held against the Stage edge or a side of the Venue end up lined up exactly
+ * along it, and a pair pushed straight along that line can never be pushed out of it,
+ * so a squashed row there would jam for good. For a pair lined up exactly along the
+ * grid, the push is turned by a small fixed angle for that pair to break the jam. Other
+ * pairs are pushed straight apart. Attendees exactly on top of each other get a fixed
+ * per-pair direction.
+ */
 function separationDirection(a: Attendee, b: Attendee, distance: number): Position {
-  if (distance > 0) return { x: (b.x - a.x) / distance, y: (b.y - a.y) / distance };
-  const angle = (a.id + b.id) * GOLDEN_RATIO_FRACTION * 2 * Math.PI;
-  return { x: Math.cos(angle), y: Math.sin(angle) };
+  if (distance === 0) {
+    const angle = (a.id + b.id) * GOLDEN_RATIO_FRACTION * 2 * Math.PI;
+    return { x: Math.cos(angle), y: Math.sin(angle) };
+  }
+  const x = (b.x - a.x) / distance;
+  const y = (b.y - a.y) / distance;
+  const linedUpOnGrid = Math.abs(b.x - a.x) < LINED_UP_TOLERANCE || Math.abs(b.y - a.y) < LINED_UP_TOLERANCE;
+  if (!linedUpOnGrid) return { x, y };
+  // Weighting the two ids differently gives each pair its own turn, rather than one
+  // shared by every pair whose ids add up to the same total.
+  const fraction = ((a.id * 7 + b.id * 13) * GOLDEN_RATIO_FRACTION) % 1;
+  const turn = (fraction * 2 - 1) * MAX_SEPARATION_TURN;
+  return { x: x * Math.cos(turn) - y * Math.sin(turn), y: x * Math.sin(turn) + y * Math.cos(turn) };
 }
 
 function distanceBetween(a: Position, b: Position): number {

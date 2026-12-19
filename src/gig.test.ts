@@ -15,6 +15,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     maxCompression: 0.3,
     separationRate: 20,
     barrierAllowance: 3,
+    eagerness: 1000, // long enough that nobody Settles unless a test lowers it
     ...overrides,
   };
 }
@@ -395,6 +396,59 @@ describe("routing around Barriers", () => {
     expect(gig.placeBarrier({ column: 0, row: 4 })).toEqual({ accepted: true });
     expect(gig.placeBarrier({ column: 1, row: 5 })).toEqual({ accepted: true });
     expect(gig.placeBarrier({ column: 0, row: 6 })).toEqual({ accepted: true });
+  });
+});
+
+describe("Eagerness and Settling", () => {
+  it("Settles an Attendee once they have been blocked at the Stage edge for as long as their Eagerness lasts", () => {
+    // Walking from the Entrance at row 11.5 to the Stage edge at 2.4 at 2 cells/s takes about 4.55s.
+    const gig = createGig(smallVenue({ capacity: 1, attendeeSpeed: 2, eagerness: 2 }));
+    gig.openDoors();
+
+    stepTimes(gig, 60); // 6s: blocked for about 1.45s
+    expect(gig.snapshot().attendees[0]?.settled).toBe(false);
+
+    stepTimes(gig, 15); // 7.5s: blocked for about 2.95s
+    expect(gig.snapshot().attendees[0]?.settled).toBe(true);
+  });
+
+  it("keeps an Attendee who still has room to move walking, however little Eagerness they have", () => {
+    const venue = smallVenue({ capacity: 1, attendeeSpeed: 2, eagerness: 0.15, barrierAllowance: 8 });
+    const gig = createGig(venue);
+    // A long walk around a line of Barriers, with only a gap at the far side.
+    for (let column = 0; column < 8; column++) gig.placeBarrier({ column, row: 6 });
+    gig.openDoors();
+
+    let reachedStageEdge = false;
+    for (let i = 0; i < 200 && !reachedStageEdge; i++) {
+      gig.step(0.1);
+      const [attendee] = gig.snapshot().attendees;
+      expect(attendee?.settled).toBe(false);
+      reachedStageEdge = distanceToRegion(attendee!.position, venue.stage) < 0.4 + 1e-6;
+    }
+    expect(reachedStageEdge).toBe(true);
+  });
+
+  it("stops a Settled Crowd pushing forward, so it stops squashing itself against the Stage", () => {
+    const venue = smallVenue({
+      floor: { columns: 4, rows: 12 },
+      stage: { column: 0, row: 0, columns: 4, rows: 2 },
+      entrance: { column: 2, row: 11 },
+      capacity: 30,
+      arrivalInterval: 0.2,
+      eagerness: 1,
+    });
+    const gig = createGig(venue);
+    gig.openDoors();
+
+    stepTimes(gig, 550); // 55s: everyone has arrived, packed in, run out of Eagerness and relaxed
+
+    const { attendees } = gig.snapshot();
+    expect(attendees).toHaveLength(30);
+    for (const attendee of attendees) {
+      expect(attendee.settled).toBe(true);
+      expect(attendee.compression).toBeLessThan(0.05);
+    }
   });
 });
 

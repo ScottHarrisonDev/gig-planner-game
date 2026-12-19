@@ -118,23 +118,49 @@ function drawBarriers(p: p5, snapshot: GigSnapshot): void {
   }
 }
 
+/** How far a Dancing Attendee sways and bounces from where they stand, in pixels. */
+const DANCE_REACH = 1.5;
+/** How fast Dancing Attendees move on average, in radians per second. */
+const DANCE_SPEED = 9;
+/** How much each Attendee's own tempo may differ from `DANCE_SPEED`, either way, as a fraction of it. */
+const DANCE_TEMPO_SPREAD = 0.15;
+/** The golden angle in radians: stepping by it spreads Attendees' rhythms evenly. */
+const GOLDEN_ANGLE = 2.399963;
+/** The fractional part of the golden ratio: multiples of it spread evenly between 0 and 1. */
+const GOLDEN_RATIO_FRACTION = 0.6180339887498949;
+
 /**
  * Draws each Attendee as a circle that shrinks and turns from yellow to red as they
- * are compressed, so the player can see pressure building in the Crowd.
+ * are compressed, so the player can see pressure building in the Crowd. Settled
+ * Attendees Dance: they sway and bounce on the spot, each to their own rhythm. Dancing
+ * is drawn only, and never feeds back into the Gig.
  */
 function drawAttendees(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
   const diameter = venue.attendeeRadius * 2 * CELL_SIZE;
+  const time = p.millis() / 1000;
   p.stroke(20);
   p.strokeWeight(1);
-  for (const { position, compression } of snapshot.attendees) {
+  for (const { id, position, compression, settled } of snapshot.attendees) {
     p.fill(
       p.lerp(RELAXED_COLOUR[0], SQUASHED_COLOUR[0], compression),
       p.lerp(RELAXED_COLOUR[1], SQUASHED_COLOUR[1], compression),
       p.lerp(RELAXED_COLOUR[2], SQUASHED_COLOUR[2], compression),
     );
     const squashed = diameter * (1 - compression * venue.maxCompression);
-    p.circle(position.x * CELL_SIZE, position.y * CELL_SIZE, squashed);
+    const dance = settled ? danceOffset(id, time) : { x: 0, y: 0 };
+    p.circle(position.x * CELL_SIZE + dance.x, position.y * CELL_SIZE + dance.y, squashed);
   }
+}
+
+/** Where a Dancing Attendee is drawn relative to where they stand, at a given moment. */
+function danceOffset(id: number, time: number): { x: number; y: number } {
+  const phase = id * GOLDEN_ANGLE;
+  const tempoFraction = (id * GOLDEN_RATIO_FRACTION) % 1;
+  const tempo = DANCE_SPEED * (1 + (tempoFraction * 2 - 1) * DANCE_TEMPO_SPREAD);
+  return {
+    x: Math.sin(time * tempo + phase) * DANCE_REACH,
+    y: Math.abs(Math.sin(time * tempo * 2 + phase)) * -DANCE_REACH,
+  };
 }
 
 function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, message: string): void {
