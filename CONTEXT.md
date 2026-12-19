@@ -1,0 +1,89 @@
+# Gig Planner
+
+A top-down strategy game where the player plans a venue's layout so a gig's crowd stays safe while still enjoying the show.
+
+## Language
+
+### Places and sessions
+
+**Gig**:
+One play session (level): a single Act performing a set at a Venue, preceded by a Planning Phase.
+_Avoid_: Level, show, concert
+
+**Act**:
+The band or artist performing at a Gig.
+_Avoid_: Band, artist, musician
+
+**Venue**:
+The whole map of a Gig, made up of the Stage, the Floor and the Entrance.
+_Avoid_: Map, arena
+
+**Stage**:
+The area at the top of the Venue where the Act performs; Attendees may not enter it.
+
+**Floor**:
+The part of the Venue where Attendees can walk and stand.
+_Avoid_: Venue floor, pit
+
+**Entrance**:
+The point at the bottom of the Venue where Attendees arrive.
+_Avoid_: Door, spawn
+
+### People
+
+**Attendee**:
+One person who has come to watch the Gig.
+_Avoid_: Person, punter, audience member, agent
+
+**Crowd**:
+All the Attendees on the Floor, taken together.
+_Avoid_: Audience, people
+
+**Settled**:
+The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles once their Eagerness no longer drives them to push forward.
+_Avoid_: Stopped, arrived, idle
+
+**Eagerness**:
+How hard, and for how long, an Attendee pushes towards the Stage before Settling. In the MVP every Attendee has the same Eagerness; later it will vary by Act and be reduced by Security.
+_Avoid_: Aggression
+
+**Dancing**:
+The movement a Settled Attendee makes while watching the Set.
+_Avoid_: Jiggle
+
+### Safety and scoring
+
+**Capacity**:
+The total number of Attendees who will arrive during a Gig.
+
+**Set**:
+The fixed length of time the Act performs. It starts when the Entrance opens, and reaching its end without a Shutdown completes the Gig.
+
+**Density**:
+How tightly packed Attendees are in a given area of the Floor, measured by how much they are being squashed together by pressure from behind.
+
+**Crush**:
+An ongoing situation in which a connected area of the Floor has Density above the safe threshold.
+_Avoid_: Collision (Attendees not overlapping one another is a movement rule, not a Crush)
+
+**Severity**:
+How bad a particular Crush has become. It grows for as long as the Crush continues.
+
+**Shutdown**:
+The Gig being closed early because a Crush reached maximum Severity; this is how a Gig is lost.
+_Avoid_: Game over, failure
+
+**Enjoyment**:
+What each Attendee builds up for every moment of the Set: more the closer they are to the Stage, less while they are caught in a Crush.
+
+**Score**:
+The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for the final Severity of each Crush.
+
+### Player actions
+
+**Planning Phase**:
+The part of a Gig before the Entrance opens, when the player places Barriers.
+
+**Barrier**:
+A fixed obstacle, one grid cell long, that the player places on the Floor to steer Attendees. Each Gig allows only a limited number, and no layout may cut the Entrance off from the front of the Floor.
+_Avoid_: Fence, wall
