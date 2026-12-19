@@ -19,6 +19,8 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     eagerness: 1000, // long enough that nobody Settles unless a test lowers it
     densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
     maxSeverity: 10,
+    enjoyment: { atStage: 1, atBack: 1, fadeDistance: 10, inCrushFraction: 1 },
+    penaltyPerSeverity: 1,
     ...overrides,
   };
 }
@@ -641,6 +643,101 @@ describe("Crush, Severity and Shutdown", () => {
     stepTimes(gig, 50);
 
     expect(gig.snapshot()).toEqual(atShutdown);
+  });
+});
+
+describe("Enjoyment and Score", () => {
+  it("earns an Attendee Enjoyment faster the closer they are to the Stage", () => {
+    const gig = createGig(
+      smallVenue({ capacity: 1, enjoyment: { atStage: 10, atBack: 1, fadeDistance: 20, inCrushFraction: 0.5 } }),
+    );
+    gig.openDoors();
+
+    // A lone Attendee walks from the Entrance up to the Stage edge, where they stay. The
+    // Stage spans the top of the Venue, so the lower their y the closer they are to it.
+    let earnedBefore = 0;
+    let rateBefore = 0;
+    let distanceBefore = Infinity;
+    for (let i = 0; i < 60; i++) {
+      gig.step(0.1);
+      const [attendee] = gig.snapshot().attendees;
+      const rate = (attendee!.enjoyment - earnedBefore) / 0.1;
+      const distance = attendee!.position.y;
+      if (distance < distanceBefore - 1e-6) expect(rate).toBeGreaterThan(rateBefore);
+      else expect(rate).toBeCloseTo(rateBefore);
+      earnedBefore = attendee!.enjoyment;
+      rateBefore = rate;
+      distanceBefore = distance;
+    }
+    expect(rateBefore).toBeCloseTo(10); // up against the Stage
+  });
+
+  it("earns an Attendee in a Crush less Enjoyment than one at the same spot outside a Crush", () => {
+    // With the same Enjoyment everywhere on the Floor, only being in a Crush makes a difference.
+    const venue = wideVenue({ maxSeverity: 1000, enjoyment: { atStage: 2, atBack: 2, fadeDistance: 10, inCrushFraction: 0.25 } });
+    const gig = createGig(venue);
+    gig.openDoors();
+
+    let before = new Map<number, number>();
+    let seenInCrush = 0;
+    let seenOutside = 0;
+    runWhileRunning(gig, () => {
+      const { attendees, crushes } = gig.snapshot();
+      const crushCells = new Set(crushes.flatMap((crush) => crush.cells.map(({ column, row }) => `${column},${row}`)));
+      for (const { id, position, enjoyment } of attendees) {
+        const earned = before.get(id);
+        if (earned === undefined) continue;
+        const inCrush = crushCells.has(`${Math.floor(position.x)},${Math.floor(position.y)}`);
+        expect((enjoyment - earned) / 0.1).toBeCloseTo(inCrush ? 0.5 : 2);
+        if (inCrush) seenInCrush++;
+        else seenOutside++;
+      }
+      before = new Map(attendees.map(({ id, enjoyment }) => [id, enjoyment]));
+    });
+    expect(seenInCrush).toBeGreaterThan(0);
+    expect(seenOutside).toBeGreaterThan(0);
+  });
+
+  it("totals the Enjoyment of the whole Crowd", () => {
+    const gig = createGig(wideVenue({ maxSeverity: 1000 }));
+    gig.openDoors();
+    stepTimes(gig, 200);
+
+    const { attendees, enjoyment } = gig.snapshot();
+    expect(enjoyment).toBeGreaterThan(0);
+    expect(enjoyment).toBeCloseTo(attendees.reduce((sum, attendee) => sum + attendee.enjoyment, 0));
+  });
+
+  it("scores a completed Gig as the total Enjoyment minus a penalty for each Crush's final Severity", () => {
+    const venue = wideVenue({ maxSeverity: 1000, setLength: 40, penaltyPerSeverity: 3 });
+    const gig = createGig(venue);
+    gig.openDoors();
+    expect(gig.snapshot().score).toBeNull();
+
+    runWhileRunning(gig, () => {
+      const { phase, score } = gig.snapshot();
+      if (phase === "Running") expect(score).toBeNull(); // no Score until the Set ends
+    });
+
+    const { phase, enjoyment, crushes, score } = gig.snapshot();
+    expect(phase).toBe("Complete");
+    expect(crushes.length).toBeGreaterThan(0);
+    expect(score?.enjoyment).toBe(enjoyment);
+    expect(score?.crushPenalties).toEqual(
+      crushes.map(({ id, severity }) => ({ crushId: id, severity, penalty: severity * 3 })),
+    );
+    const totalPenalty = crushes.reduce((sum, { severity }) => sum + severity * 3, 0);
+    expect(score?.severityPenalty).toBeCloseTo(totalPenalty);
+    expect(score?.total).toBeCloseTo(enjoyment - totalPenalty);
+  });
+
+  it("gives a Gig that ends in a Shutdown no Score", () => {
+    const gig = createGig(wideVenue());
+    gig.openDoors();
+    runWhileRunning(gig, () => {});
+
+    expect(gig.snapshot().phase).toBe("Shutdown");
+    expect(gig.snapshot().score).toBeNull();
   });
 });
 

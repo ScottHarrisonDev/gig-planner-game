@@ -67,6 +67,22 @@ export interface VenueConfiguration {
    * The Severity, in seconds of the Crush continuing, at which the Gig is Shut down.
    */
   readonly maxSeverity: number;
+  /** How much each Attendee enjoys the Set, depending on where they stand. */
+  readonly enjoyment: EnjoymentCurve;
+  /** How much Score each second of a Crush's final Severity costs. */
+  readonly penaltyPerSeverity: number;
+}
+
+/**
+ * The Enjoyment an Attendee earns per second of the Set: `atStage` right up against the
+ * Stage, fading in a straight line to `atBack` at `fadeDistance` cells from it and
+ * beyond. While they stand in a Crush they earn only the `inCrushFraction` of that.
+ */
+export interface EnjoymentCurve {
+  readonly atStage: number;
+  readonly atBack: number;
+  readonly fadeDistance: number;
+  readonly inCrushFraction: number;
 }
 
 export type Phase = "Planning" | "Running" | "Shutdown" | "Complete";
@@ -88,6 +104,8 @@ export interface AttendeeSnapshot {
   readonly compression: number;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
   readonly settled: boolean;
+  /** The Enjoyment the Attendee has built up so far. */
+  readonly enjoyment: number;
 }
 
 export interface CrushSnapshot {
@@ -107,6 +125,28 @@ export interface CrushSnapshot {
    * decreases. The Gig is Shut down when it reaches the Venue's `maxSeverity`.
    */
   readonly severity: number;
+}
+
+/** The result of a completed Gig, with its breakdown. */
+export interface ScoreSnapshot {
+  /** The Score: the Crowd's total Enjoyment minus the Severity penalty. */
+  readonly total: number;
+  /** The Crowd's total Enjoyment over the Set. */
+  readonly enjoyment: number;
+  /** The penalty for every Crush's final Severity, added up. */
+  readonly severityPenalty: number;
+  /** The penalty for each Crush, in the order they formed. */
+  readonly crushPenalties: readonly CrushPenalty[];
+}
+
+/** What one Crush costs the Score. */
+export interface CrushPenalty {
+  /** The `id` of the Crush, as in its `CrushSnapshot`. */
+  readonly crushId: number;
+  /** The Crush's final Severity. */
+  readonly severity: number;
+  /** The Score the Crush costs: its final Severity times the Venue's `penaltyPerSeverity`. */
+  readonly penalty: number;
 }
 
 /** The outcome of a planning call: accepted, or refused with the reason why. */
@@ -145,6 +185,10 @@ export interface GigSnapshot {
   readonly density: readonly (readonly number[])[];
   /** Every Crush so far, in the order they formed. */
   readonly crushes: readonly CrushSnapshot[];
+  /** The total Enjoyment the Crowd has built up so far. */
+  readonly enjoyment: number;
+  /** The Score once the Gig is Complete; null before then, and after a Shutdown. */
+  readonly score: ScoreSnapshot | null;
 }
 
 export interface Gig {
@@ -228,6 +272,7 @@ interface Attendee {
   /** Seconds of being blocked the Attendee will still put up with before Settling. */
   eagernessLeft: number;
   settled: boolean;
+  enjoyment: number;
 }
 
 export function createGig(venue: VenueConfiguration): Gig {
@@ -269,6 +314,7 @@ export function createGig(venue: VenueConfiguration): Gig {
         compression: 0,
         eagernessLeft: venue.eagerness,
         settled: false,
+        enjoyment: 0,
       });
     }
   }
@@ -589,6 +635,39 @@ export function createGig(venue: VenueConfiguration): Gig {
   }
 
   /**
+   * Gives every Attendee the Enjoyment they earn for `dt` seconds of the Set where they
+   * stand now: more the closer their edge is to the Stage, and only a fraction of that
+   * if they are standing in a Crush.
+   */
+  function earnEnjoyment(dt: number): void {
+    const { atStage, atBack, fadeDistance, inCrushFraction } = venue.enjoyment;
+    const crushCells = new Set(crushes.flatMap((crush) => crush.cells.map(cellKey)));
+    for (const attendee of attendees) {
+      const distance = Math.max(0, distanceBetween(attendee, nearestPointInRegion(attendee, venue.stage)) - venue.attendeeRadius);
+      const faded = fadeDistance > 0 ? Math.min(1, distance / fadeDistance) : 1;
+      const rate = atStage + (atBack - atStage) * faded;
+      attendee.enjoyment += rate * dt * (crushCells.has(cellKey(cellOf(attendee))) ? inCrushFraction : 1);
+    }
+  }
+
+  /** The total Enjoyment the Crowd has built up so far. */
+  function totalEnjoyment(): number {
+    return attendees.reduce((sum, attendee) => sum + attendee.enjoyment, 0);
+  }
+
+  /** The Score of a completed Gig: total Enjoyment minus a penalty for each Crush's final Severity. */
+  function score(): ScoreSnapshot {
+    const enjoyment = totalEnjoyment();
+    const crushPenalties = crushes.map(({ id, severity }) => ({
+      crushId: id,
+      severity,
+      penalty: severity * venue.penaltyPerSeverity,
+    }));
+    const severityPenalty = crushPenalties.reduce((sum, { penalty }) => sum + penalty, 0);
+    return { total: enjoyment - severityPenalty, enjoyment, severityPenalty, crushPenalties };
+  }
+
+  /**
    * Every connected area (side by side, not diagonally) of Floor cells whose Density is
    * over the threshold. Each area's cells, and the areas themselves, are in row then
    * column order of their first cell.
@@ -686,6 +765,7 @@ export function createGig(venue: VenueConfiguration): Gig {
       else admitArrivals();
       measureCompression();
       trackCrushes(simulated);
+      earnEnjoyment(simulated);
 
       if (crushes.some((crush) => crush.severity >= venue.maxSeverity)) phase = "Shutdown";
       else if (setOver) phase = "Complete";
@@ -699,8 +779,16 @@ export function createGig(venue: VenueConfiguration): Gig {
         barriers: barrierCells(),
         barrierSegmentsRemaining: venue.barrierAllowance - barriers.size,
         density: measureDensity(),
-        attendees: attendees.map(({ id, x, y, compression, settled }) => ({ id, position: { x, y }, compression, settled })),
+        attendees: attendees.map(({ id, x, y, compression, settled, enjoyment }) => ({
+          id,
+          position: { x, y },
+          compression,
+          settled,
+          enjoyment,
+        })),
         crushes: crushes.map(({ id, cells, severity }) => ({ id, cells: [...cells], severity })),
+        enjoyment: totalEnjoyment(),
+        score: phase === "Complete" ? score() : null,
       };
     },
   };

@@ -17,4 +17,6 @@ export const clubVenue: VenueConfiguration = {
   eagerness: 8,
   densityThreshold: 1.6,
   maxSeverity: 10,
+  enjoyment: { atStage: 1, atBack: 0.2, fadeDistance: 26, inCrushFraction: 0.25 },
+  penaltyPerSeverity: 150,
 };

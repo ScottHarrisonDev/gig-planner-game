@@ -1,5 +1,5 @@
 import p5 from "p5";
-import type { Cell, Gig, GigSnapshot, PlanningRefusal, VenueConfiguration } from "./gig";
+import type { Cell, Gig, GigSnapshot, PlanningRefusal, ScoreSnapshot, VenueConfiguration } from "./gig";
 
 /** Size of one grid cell on screen, in pixels. */
 const CELL_SIZE = 20;
@@ -82,6 +82,7 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLEl
       drawAttendees(p, venue, snapshot);
       drawCrushes(p, venue, snapshot);
       if (snapshot.phase === "Shutdown") drawShutdown(p, venue);
+      if (snapshot.score) drawScore(p, venue, snapshot.score);
       drawStatus(p, venue, snapshot, message);
     };
   }, container);
@@ -159,6 +160,72 @@ function drawShutdown(p: p5, venue: VenueConfiguration): void {
   p.fill(240);
   p.textSize(14);
   p.text("A Crush reached maximum Severity,\nso the Gig was closed early.", width / 2, height / 2 + 24);
+}
+
+/** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
+const MAX_CRUSHES_LISTED = 5;
+
+/**
+ * Darkens the Venue and shows a completed Gig's Score with its breakdown: the Crowd's
+ * total Enjoyment, then the penalty for each Crush's final Severity, worst first.
+ */
+function drawScore(p: p5, venue: VenueConfiguration, score: ScoreSnapshot): void {
+  const width = venue.floor.columns * CELL_SIZE;
+  const height = venue.floor.rows * CELL_SIZE;
+  const middle = width / 2;
+  const left = middle - 150;
+  const right = middle + 150;
+  p.noStroke();
+  p.fill(0, 10, 5, 190);
+  p.rect(0, 0, width, height);
+
+  let y = height / 2 - 140;
+  p.textAlign(p.CENTER, p.CENTER);
+  p.fill(110, 230, 140);
+  p.textSize(30);
+  p.text("GIG COMPLETE", middle, y);
+  y += 44;
+  p.fill(255);
+  p.textSize(22);
+  p.text(`Score ${formatPoints(score.total)}`, middle, y);
+
+  const line = (label: string, points: string, colour: readonly [number, number, number]) => {
+    y += 22;
+    p.fill(...colour);
+    p.textAlign(p.LEFT, p.CENTER);
+    p.text(label, left, y);
+    p.textAlign(p.RIGHT, p.CENTER);
+    p.text(points, right, y);
+  };
+  y += 18;
+  p.textSize(14);
+  line("Crowd Enjoyment", `+${formatPoints(score.enjoyment)}`, [230, 230, 230]);
+
+  const worstFirst = [...score.crushPenalties].sort((a, b) => b.penalty - a.penalty);
+  const listed = worstFirst.slice(0, MAX_CRUSHES_LISTED);
+  const rest = worstFirst.slice(MAX_CRUSHES_LISTED);
+  p.textSize(12);
+  if (worstFirst.length === 0) line("No Crushes", "-0", [160, 200, 170]);
+  for (const { crushId, severity, penalty } of listed) {
+    line(`Crush #${crushId + 1}: Severity ${formatSeverity(severity, venue)}`, `-${formatPoints(penalty)}`, [255, 140, 120]);
+  }
+  if (rest.length > 0) {
+    const restPenalty = rest.reduce((sum, { penalty }) => sum + penalty, 0);
+    line(`${rest.length} more Crush${rest.length === 1 ? "" : "es"}`, `-${formatPoints(restPenalty)}`, [255, 140, 120]);
+  }
+
+  y += 8;
+  p.stroke(120);
+  p.line(left, y, right, y);
+  p.noStroke();
+  p.textSize(14);
+  line("Severity penalty", `-${formatPoints(score.severityPenalty)}`, [255, 140, 120]);
+  line("Score", formatPoints(score.total), [255, 255, 255]);
+}
+
+/** Enjoyment and Score points, rounded to whole points. */
+function formatPoints(points: number): string {
+  return Math.round(points).toLocaleString("en-GB");
 }
 
 function hasBarrier(snapshot: GigSnapshot, cell: Cell): boolean {
@@ -274,7 +341,7 @@ function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, mes
   const middle =
     snapshot.phase === "Planning"
       ? `Barriers left ${snapshot.barrierSegmentsRemaining}`
-      : `Attendees ${snapshot.attendees.length}/${venue.capacity}   Worst Crush ${formatSeverity(worstSeverity, venue)}`;
+      : `Attendees ${snapshot.attendees.length}/${venue.capacity}  Enjoyment ${formatPoints(snapshot.enjoyment)}  Worst Crush ${formatSeverity(worstSeverity, venue)}`;
   p.text(middle, p.width / 2, statusLine);
 
   p.textAlign(p.RIGHT, p.CENTER);
