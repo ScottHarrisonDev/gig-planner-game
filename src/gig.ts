@@ -42,6 +42,8 @@ export interface VenueConfiguration {
    * the Crowd stiffer, so it compresses less under the same push.
    */
   readonly separationRate: number;
+  /** How many Barrier segments the player may place during the Planning Phase. */
+  readonly barrierAllowance: number;
 }
 
 export type Phase = "Planning" | "Running" | "Complete";
@@ -63,6 +65,21 @@ export interface AttendeeSnapshot {
   readonly compression: number;
 }
 
+/** The outcome of a planning call: accepted, or refused with the reason why. */
+export type PlanningResult = { readonly accepted: true } | { readonly accepted: false; readonly reason: PlanningRefusal };
+
+export type PlanningRefusal =
+  /** Every Barrier segment in the allowance has already been placed. */
+  | "no-segments-left"
+  /** The cell already holds a Barrier, or is the Entrance. */
+  | "cell-occupied"
+  /** The cell is not on the Floor: it is outside the Venue or part of the Stage. */
+  | "out-of-bounds"
+  /** There is no Barrier on the cell to remove. */
+  | "no-barrier"
+  /** The doors have opened, so the Barriers are locked. */
+  | "not-planning";
+
 export interface GigSnapshot {
   readonly phase: Phase;
   /** Seconds of the Set played so far. */
@@ -71,9 +88,17 @@ export interface GigSnapshot {
   readonly setRemaining: number;
   /** Every Attendee who has arrived so far, in order of arrival. */
   readonly attendees: readonly AttendeeSnapshot[];
+  /** The cell of every Barrier placed, in row then column order. */
+  readonly barriers: readonly Cell[];
+  /** How many more Barrier segments the player may place. */
+  readonly barrierSegmentsRemaining: number;
 }
 
 export interface Gig {
+  /** Places a Barrier segment on a Floor cell during the Planning Phase. */
+  placeBarrier(cell: Cell): PlanningResult;
+  /** Removes the Barrier on a cell during the Planning Phase, giving its segment back. */
+  removeBarrier(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
   openDoors(): void;
   /** Advances the simulation by `dt` seconds. Does nothing unless the Gig is Running. */
@@ -99,6 +124,12 @@ const MAX_SEPARATION_PASSES = 32;
  */
 const SEPARATION_SLACK = 1e-3;
 
+/** Most passes per push of stepping an Attendee out of obstacles, which can sit side by side. */
+const MAX_OBSTACLE_PASSES = 4;
+
+/** How far (in cells) an Attendee may sit inside an obstacle before being stepped out, to absorb rounding. */
+const OBSTACLE_TOLERANCE = 1e-9;
+
 /**
  * The fractional part of the golden ratio. Multiples of it spread evenly without
  * repeating, so it gives each Attendee a fixed but well-spread arrival nudge and
@@ -117,6 +148,10 @@ export function createGig(venue: VenueConfiguration): Gig {
   let phase: Phase = "Planning";
   let setElapsed = 0;
   const attendees: Attendee[] = [];
+  /** Barriers keyed by `cellKey`, so each cell holds at most one. */
+  const barriers = new Map<string, Cell>();
+  /** Everything Attendees cannot enter: the Stage and, once the doors open, every Barrier. */
+  let obstacles: CellRegion[] = [venue.stage];
 
   const diameter = 2 * venue.attendeeRadius;
   /** The closest two Attendees' centres may ever be. */
@@ -168,6 +203,7 @@ export function createGig(venue: VenueConfiguration): Gig {
       const travel = Math.min(attendeeSpeed * dt, room, roomToWalk(attendee, heading));
       attendee.x += heading.x * travel;
       attendee.y += heading.y * travel;
+      keepOnFloor(attendee);
     }
   }
 
@@ -235,26 +271,40 @@ export function createGig(venue: VenueConfiguration): Gig {
     return pushed;
   }
 
-  /** Moves an Attendee back inside the Venue and off the Stage if a push has put them there. */
+  /**
+   * Moves an Attendee back inside the Venue and out of any solid obstacle (the Stage or
+   * a Barrier) that walking or a push has put them into. Stepping out of one obstacle
+   * can put them into a neighbouring one, so this repeats until they are clear.
+   */
   function keepOnFloor(attendee: Attendee): void {
-    const { attendeeRadius: radius, floor, stage } = venue;
+    const { attendeeRadius: radius, floor } = venue;
     attendee.x = clamp(attendee.x, radius, floor.columns - radius);
     attendee.y = clamp(attendee.y, radius, floor.rows - radius);
 
-    const nearest = nearestPointInRegion(attendee, stage);
+    for (let pass = 0; pass < MAX_OBSTACLE_PASSES; pass++) {
+      let moved = false;
+      for (const obstacle of obstacles) moved = stepOutOf(attendee, obstacle) || moved;
+      if (!moved) return;
+    }
+  }
+
+  /** Moves an Attendee the shortest way out of an obstacle they overlap. Returns whether they moved. */
+  function stepOutOf(attendee: Attendee, obstacle: CellRegion): boolean {
+    const { attendeeRadius: radius, floor } = venue;
+    const nearest = nearestPointInRegion(attendee, obstacle);
     const distance = distanceBetween(attendee, nearest);
-    if (distance >= radius) return;
+    if (distance >= radius - OBSTACLE_TOLERANCE) return false;
     if (distance > 0) {
       attendee.x = nearest.x + ((attendee.x - nearest.x) / distance) * radius;
       attendee.y = nearest.y + ((attendee.y - nearest.y) / distance) * radius;
-      return;
+      return true;
     }
-    // The centre is on the Stage itself: step out over the nearest Stage edge.
+    // The centre is inside the obstacle itself: step out over its nearest edge.
     const exits = [
-      { x: stage.column - radius, y: attendee.y },
-      { x: stage.column + stage.columns + radius, y: attendee.y },
-      { x: attendee.x, y: stage.row - radius },
-      { x: attendee.x, y: stage.row + stage.rows + radius },
+      { x: obstacle.column - radius, y: attendee.y },
+      { x: obstacle.column + obstacle.columns + radius, y: attendee.y },
+      { x: attendee.x, y: obstacle.row - radius },
+      { x: attendee.x, y: obstacle.row + obstacle.rows + radius },
     ].filter((exit) => exit.x >= radius && exit.x <= floor.columns - radius && exit.y >= radius && exit.y <= floor.rows - radius);
     // With no exit inside the Venue there is nowhere better to go, so stay put.
     const exit = exits.reduce(
@@ -264,6 +314,7 @@ export function createGig(venue: VenueConfiguration): Gig {
     );
     attendee.x = exit.x;
     attendee.y = exit.y;
+    return exits.length > 0;
   }
 
   /** Records how squashed each Attendee is by the neighbour pressing hardest on them. */
@@ -276,10 +327,43 @@ export function createGig(venue: VenueConfiguration): Gig {
     });
   }
 
+  /** Every Barrier's cell in row then column order, so the result never depends on placement order. */
+  function barrierCells(): Cell[] {
+    return [...barriers.values()].sort((a, b) => a.row - b.row || a.column - b.column);
+  }
+
+  /** Whether a cell is a whole grid cell inside the Venue and not part of the Stage. */
+  function isFloorCell({ column, row }: Cell): boolean {
+    const { floor, stage } = venue;
+    const inVenue =
+      Number.isInteger(column) && Number.isInteger(row) &&
+      column >= 0 && column < floor.columns && row >= 0 && row < floor.rows;
+    const onStage =
+      column >= stage.column && column < stage.column + stage.columns &&
+      row >= stage.row && row < stage.row + stage.rows;
+    return inVenue && !onStage;
+  }
+
   return {
+    placeBarrier(cell) {
+      if (phase !== "Planning") return refused("not-planning");
+      if (!isFloorCell(cell)) return refused("out-of-bounds");
+      if (barriers.has(cellKey(cell)) || sameCell(cell, venue.entrance)) return refused("cell-occupied");
+      if (barriers.size >= venue.barrierAllowance) return refused("no-segments-left");
+      barriers.set(cellKey(cell), { column: cell.column, row: cell.row });
+      return { accepted: true };
+    },
+
+    removeBarrier(cell) {
+      if (phase !== "Planning") return refused("not-planning");
+      if (!barriers.delete(cellKey(cell))) return refused("no-barrier");
+      return { accepted: true };
+    },
+
     openDoors() {
       if (phase !== "Planning") return;
       phase = "Running";
+      obstacles = [venue.stage, ...barrierCells().map((cell) => ({ ...cell, columns: 1, rows: 1 }))];
       admitArrivals();
     },
 
@@ -306,10 +390,24 @@ export function createGig(venue: VenueConfiguration): Gig {
         phase,
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
+        barriers: barrierCells(),
+        barrierSegmentsRemaining: venue.barrierAllowance - barriers.size,
         attendees: attendees.map(({ id, x, y, compression }) => ({ id, position: { x, y }, compression })),
       };
     },
   };
+}
+
+function refused(reason: PlanningRefusal): PlanningResult {
+  return { accepted: false, reason };
+}
+
+function sameCell(a: Cell, b: Cell): boolean {
+  return a.column === b.column && a.row === b.row;
+}
+
+function cellKey(cell: Cell): string {
+  return `${cell.column},${cell.row}`;
 }
 
 /**

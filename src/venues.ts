@@ -12,4 +12,5 @@ export const clubVenue: VenueConfiguration = {
   attendeeRadius: 0.35,
   maxCompression: 0.3,
   separationRate: 20,
+  barrierAllowance: 12,
 };

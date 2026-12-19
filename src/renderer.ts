@@ -1,25 +1,46 @@
 import p5 from "p5";
-import type { Gig, GigSnapshot, VenueConfiguration } from "./gig";
+import type { Cell, Gig, GigSnapshot, PlanningRefusal, VenueConfiguration } from "./gig";
 
 /** Size of one grid cell on screen, in pixels. */
 const CELL_SIZE = 20;
-/** Height of the status bar under the Venue, in pixels. */
-const STATUS_HEIGHT = 36;
+/** Height of the status bar under the Venue, in pixels: a status line and a message line. */
+const STATUS_HEIGHT = 56;
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
 const FIXED_TIMESTEP = 1 / 60;
 /** Cap on real time handled in one frame, so a stalled tab doesn't trigger a burst of steps. */
 const MAX_FRAME_TIME = 0.25;
 
+/** What the player is told when the Gig refuses a planning call. */
+const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
+  "no-segments-left": "No Barrier segments left: remove one to place it elsewhere.",
+  "cell-occupied": "That cell is already taken.",
+  "out-of-bounds": "Barriers can only go on the Floor.",
+  "no-barrier": "There is no Barrier there to remove.",
+  "not-planning": "The doors are open: Barriers are locked.",
+};
+
 /**
- * A thin p5.js layer: it draws the Gig's snapshot and steps the Gig with a
- * fixed-timestep accumulator. It holds no game rules.
+ * A thin p5.js layer: it draws the Gig's snapshot, turns clicks on the Floor into
+ * planning calls, and steps the Gig with a fixed-timestep accumulator. It holds no
+ * game rules.
  */
 export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLElement): p5 {
   return new p5((p: p5) => {
     let accumulator = 0;
+    /** The reason the last planning call was refused, shown until the next call is accepted. */
+    let message = "";
 
     p.setup = () => {
       p.createCanvas(venue.floor.columns * CELL_SIZE, venue.floor.rows * CELL_SIZE + STATUS_HEIGHT);
+    };
+
+    p.mousePressed = () => {
+      const cell = { column: Math.floor(p.mouseX / CELL_SIZE), row: Math.floor(p.mouseY / CELL_SIZE) };
+      if (cell.column < 0 || cell.column >= venue.floor.columns || cell.row < 0 || cell.row >= venue.floor.rows) {
+        return; // a click outside the Venue, such as on the status bar
+      }
+      const result = hasBarrier(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
+      message = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
     };
 
     p.draw = () => {
@@ -30,21 +51,29 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, container: HTMLEl
       }
 
       const snapshot = gig.snapshot();
+      if (snapshot.phase !== "Planning") message = "";
       p.background(17);
-      drawFloor(p, venue);
+      drawFloor(p, venue, snapshot);
       drawStage(p, venue);
       drawEntrance(p, venue);
+      drawBarriers(p, snapshot);
       drawAttendees(p, venue, snapshot);
-      drawStatus(p, venue, snapshot);
+      drawStatus(p, venue, snapshot, message);
     };
   }, container);
 }
 
-function drawFloor(p: p5, venue: VenueConfiguration): void {
+function hasBarrier(snapshot: GigSnapshot, cell: Cell): boolean {
+  return snapshot.barriers.some((barrier) => barrier.column === cell.column && barrier.row === cell.row);
+}
+
+/** Draws the Floor, with its grid during the Planning Phase so the player can see where Barriers go. */
+function drawFloor(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
   const { columns, rows } = venue.floor;
   p.noStroke();
   p.fill(38, 38, 46);
   p.rect(0, 0, columns * CELL_SIZE, rows * CELL_SIZE);
+  if (snapshot.phase !== "Planning") return;
 
   p.stroke(52, 52, 62);
   p.strokeWeight(1);
@@ -79,6 +108,15 @@ const RELAXED_COLOUR = [240, 200, 80] as const;
 /** Colour of an Attendee squashed as far as they can be. */
 const SQUASHED_COLOUR = [230, 50, 40] as const;
 
+function drawBarriers(p: p5, snapshot: GigSnapshot): void {
+  p.stroke(20);
+  p.strokeWeight(1);
+  p.fill(150, 160, 175);
+  for (const { column, row } of snapshot.barriers) {
+    p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+  }
+}
+
 /**
  * Draws each Attendee as a circle that shrinks and turns from yellow to red as they
  * are compressed, so the player can see pressure building in the Crowd.
@@ -98,19 +136,31 @@ function drawAttendees(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot):
   }
 }
 
-function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
+function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, message: string): void {
   const top = venue.floor.rows * CELL_SIZE;
+  const statusLine = top + 18;
   p.noStroke();
   p.fill(230);
   p.textSize(14);
   p.textAlign(p.LEFT, p.CENTER);
-  p.text(`${snapshot.phase}`, 10, top + STATUS_HEIGHT / 2);
+  p.text(`${snapshot.phase}`, 10, statusLine);
 
   p.textAlign(p.CENTER, p.CENTER);
-  p.text(`Attendees ${snapshot.attendees.length}/${venue.capacity}`, p.width / 2, top + STATUS_HEIGHT / 2);
+  const middle =
+    snapshot.phase === "Planning"
+      ? `Barriers left ${snapshot.barrierSegmentsRemaining}`
+      : `Attendees ${snapshot.attendees.length}/${venue.capacity}`;
+  p.text(middle, p.width / 2, statusLine);
 
   p.textAlign(p.RIGHT, p.CENTER);
-  p.text(`Set ${formatTime(snapshot.setRemaining)}`, p.width - 10, top + STATUS_HEIGHT / 2);
+  p.text(`Set ${formatTime(snapshot.setRemaining)}`, p.width - 10, statusLine);
+
+  if (message) {
+    p.fill(255, 140, 120);
+    p.textSize(12);
+    p.textAlign(p.CENTER, p.CENTER);
+    p.text(message, p.width / 2, top + 40);
+  }
 }
 
 function formatTime(seconds: number): string {

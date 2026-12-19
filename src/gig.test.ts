@@ -14,6 +14,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     attendeeRadius: 0.4,
     maxCompression: 0.3,
     separationRate: 20,
+    barrierAllowance: 3,
     ...overrides,
   };
 }
@@ -26,6 +27,74 @@ describe("Gig phases", () => {
     gig.openDoors();
 
     expect(gig.snapshot().phase).toBe("Running");
+  });
+});
+
+describe("the Planning Phase", () => {
+  it("uses up a segment for each Barrier placed and gives it back when the Barrier is removed", () => {
+    const gig = createGig(smallVenue({ barrierAllowance: 3 }));
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(3);
+
+    expect(gig.placeBarrier({ column: 4, row: 6 })).toEqual({ accepted: true });
+    expect(gig.snapshot().barriers).toEqual([{ column: 4, row: 6 }]);
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(2);
+
+    expect(gig.removeBarrier({ column: 4, row: 6 })).toEqual({ accepted: true });
+    expect(gig.snapshot().barriers).toEqual([]);
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(3);
+  });
+
+  it("refuses a Barrier once every segment has been used", () => {
+    const gig = createGig(smallVenue({ barrierAllowance: 2 }));
+    gig.placeBarrier({ column: 1, row: 6 });
+    gig.placeBarrier({ column: 2, row: 6 });
+
+    expect(gig.placeBarrier({ column: 3, row: 6 })).toEqual({ accepted: false, reason: "no-segments-left" });
+    expect(gig.snapshot().barriers).toHaveLength(2);
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(0);
+  });
+
+  it("refuses a Barrier on a cell that already holds a Barrier or the Entrance", () => {
+    const gig = createGig(smallVenue({ entrance: { column: 5, row: 11 }, barrierAllowance: 3 }));
+    gig.placeBarrier({ column: 4, row: 6 });
+
+    expect(gig.placeBarrier({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "cell-occupied" });
+    expect(gig.placeBarrier({ column: 5, row: 11 })).toEqual({ accepted: false, reason: "cell-occupied" });
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(2);
+  });
+
+  it("refuses a Barrier off the Floor: outside the Venue or on the Stage", () => {
+    const gig = createGig(
+      smallVenue({ floor: { columns: 10, rows: 12 }, stage: { column: 0, row: 0, columns: 10, rows: 2 } }),
+    );
+
+    for (const cell of [
+      { column: -1, row: 6 },
+      { column: 10, row: 6 },
+      { column: 4, row: 12 },
+      { column: 4, row: 1 },
+      { column: 2.5, row: 6 },
+    ]) {
+      expect(gig.placeBarrier(cell)).toEqual({ accepted: false, reason: "out-of-bounds" });
+    }
+    expect(gig.snapshot().barriers).toEqual([]);
+  });
+
+  it("refuses to remove a Barrier from a cell that has none", () => {
+    const gig = createGig(smallVenue());
+
+    expect(gig.removeBarrier({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "no-barrier" });
+    expect(gig.snapshot().barrierSegmentsRemaining).toBe(3);
+  });
+
+  it("locks the Barriers once the doors open", () => {
+    const gig = createGig(smallVenue());
+    gig.placeBarrier({ column: 4, row: 6 });
+    gig.openDoors();
+
+    expect(gig.placeBarrier({ column: 2, row: 6 })).toEqual({ accepted: false, reason: "not-planning" });
+    expect(gig.removeBarrier({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "not-planning" });
+    expect(gig.snapshot().barriers).toEqual([{ column: 4, row: 6 }]);
   });
 });
 
@@ -241,6 +310,52 @@ describe("the soft-body Crowd", () => {
       for (const attendee of gig.snapshot().attendees) expect(attendee.compression).toBe(0);
     }
     expect(gig.snapshot().attendees).toHaveLength(5);
+  });
+});
+
+describe("Barriers", () => {
+  it("never lets an Attendee pass through a Barrier", () => {
+    const venue = smallVenue({ capacity: 30, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 6 });
+    const gig = createGig(venue);
+    const barrierLine = [2, 3, 4, 5, 6, 7].map((column) => ({ column, row: 6 }));
+    for (const cell of barrierLine) gig.placeBarrier(cell);
+    gig.openDoors();
+
+    let closestToBarrier = Infinity;
+    for (let i = 0; i < 300; i++) {
+      gig.step(0.1);
+      for (const attendee of gig.snapshot().attendees) {
+        for (const cell of barrierLine) {
+          const distance = distanceToRegion(attendee.position, { ...cell, columns: 1, rows: 1 });
+          expect(distance).toBeGreaterThanOrEqual(0.4 - 1e-9);
+          closestToBarrier = Math.min(closestToBarrier, distance);
+        }
+      }
+    }
+    expect(closestToBarrier).toBeCloseTo(0.4); // the Crowd really was held up against the Barriers
+  });
+
+  it("never lets an Attendee squeeze into the corners of a Barrier cup the Crowd pushes into", () => {
+    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 8 });
+    const gig = createGig(venue);
+    // A cup open at the bottom, facing the Entrance, so the Crowd piles into its corners.
+    const cup = [
+      { column: 3, row: 5 }, { column: 4, row: 5 }, { column: 5, row: 5 }, { column: 6, row: 5 },
+      { column: 3, row: 6 }, { column: 6, row: 6 },
+      { column: 3, row: 7 }, { column: 6, row: 7 },
+    ];
+    for (const cell of cup) expect(gig.placeBarrier(cell)).toEqual({ accepted: true });
+    gig.openDoors();
+
+    for (let i = 0; i < 300; i++) {
+      gig.step(0.1);
+      for (const attendee of gig.snapshot().attendees) {
+        for (const cell of cup) {
+          const distance = distanceToRegion(attendee.position, { ...cell, columns: 1, rows: 1 });
+          expect(distance).toBeGreaterThanOrEqual(0.4 - 1e-9);
+        }
+      }
+    }
   });
 });
 
