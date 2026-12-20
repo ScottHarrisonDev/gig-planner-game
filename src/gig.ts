@@ -42,7 +42,7 @@ export interface VenueConfiguration {
   readonly arrivalInterval: number;
   /** Length of the Set in seconds. */
   readonly setLength: number;
-  /** Walking speed of an Attendee, in cells per second. */
+  /** Base walking speed of an Attendee, in cells per second, which their Eagerness scales. */
   readonly attendeeSpeed: number;
   /** Radius of an Attendee, in cells. */
   readonly attendeeRadius: number;
@@ -65,11 +65,8 @@ export interface VenueConfiguration {
   readonly crowdStiffness: number;
   /** How many Barriers the player may place during the Planning Phase. */
   readonly barrierAllowance: number;
-  /**
-   * How long, in seconds, an Attendee keeps pushing towards the Stage while blocked
-   * before they Settle. The same for every Attendee in the MVP.
-   */
-  readonly eagerness: number;
+  /** How Eagerness is spread across the Crowd and what it does to each Attendee. */
+  readonly eagerness: EagernessConfiguration;
   /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
@@ -83,6 +80,33 @@ export interface VenueConfiguration {
   readonly enjoyment: EnjoymentCurve;
   /** How much Score each second of a Crush's final Severity costs. */
   readonly penaltyPerSeverity: number;
+}
+
+/**
+ * Each Attendee's Eagerness runs from 0 (the least eager) to 1 (the most eager). It is
+ * the average of `draws` random numbers, so the more draws, the more Attendees fall near
+ * the middle. Everything it sets runs in a straight line from the least to the most eager.
+ */
+export interface EagernessConfiguration {
+  /** How many random numbers from 0 to 1 are averaged for each Attendee's Eagerness: 1 spreads it evenly. */
+  readonly draws: number;
+  /** Walking speed as a multiple of `attendeeSpeed`. */
+  readonly speed: EagernessRange;
+  /** How long, in seconds, an Attendee keeps pushing on while blocked before they Settle. */
+  readonly patience: EagernessRange;
+  /**
+   * The row the least eager want to stand in; the most eager want the front row, just in
+   * front of the Stage. An Attendee Settles once they are as near the Stage as the row they want.
+   */
+  readonly furthestWantedRow: number;
+  /** How many rows nearer or further an Attendee may want to stand than their Eagerness alone gives, at random. */
+  readonly wantedRowSpread: number;
+}
+
+/** A value for the least eager Attendee and one for the most eager. */
+export interface EagernessRange {
+  readonly least: number;
+  readonly most: number;
 }
 
 /**
@@ -114,6 +138,8 @@ export interface AttendeeSnapshot {
    * pushing on them) rising towards 1 the harder they are pushed.
    */
   readonly compression: number;
+  /** How keen the Attendee is to get close to the Stage, from 0 (the least eager) to 1 (the most). */
+  readonly eagerness: number;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
   readonly settled: boolean;
   /** The Enjoyment the Attendee has built up so far. */
@@ -256,9 +282,12 @@ const SEPARATION_SLACK = 1e-3;
 
 /**
  * An Attendee who covers less than this fraction of a full step's walk towards the
- * Stage counts as blocked for that step, and loses Eagerness.
+ * Stage counts as blocked for that step, and loses patience.
  */
 const BLOCKED_PROGRESS = 0.5;
+
+/** How far (in cells) an Attendee may be short of their wanted depth and still count as there, to absorb rounding. */
+const DEPTH_TOLERANCE = 1e-6;
 
 /** The most a lined-up pair of Attendees' push apart is turned from the line between them, in radians. */
 const MAX_SEPARATION_TURN = 0.15;
@@ -330,8 +359,17 @@ interface Attendee {
   x: number;
   y: number;
   compression: number;
+  /** How keen the Attendee is to get close to the Stage, from 0 (the least eager) to 1 (the most). */
+  readonly eagerness: number;
+  /** Walking speed, in cells per second. */
+  readonly speed: number;
   /** Seconds of being blocked the Attendee will still put up with before Settling. */
-  eagernessLeft: number;
+  patienceLeft: number;
+  /**
+   * How far down the Venue the Attendee wants to stand: they Settle once their centre is
+   * no further down than this.
+   */
+  readonly wantedDepth: number;
   settled: boolean;
   enjoyment: number;
   /** The side chosen round the Barrier straight ahead, kept until the Attendee is past it. */
@@ -409,16 +447,45 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     ) {
       const arrival = findRoomAtEntrance();
       if (!arrival) return;
+      const eagerness = drawEagerness();
+      const { speed, patience } = venue.eagerness;
       attendees.push({
         id: attendees.length,
         ...arrival,
         compression: 0,
-        eagernessLeft: venue.eagerness,
+        eagerness,
+        speed: venue.attendeeSpeed * byEagerness(speed, eagerness),
+        patienceLeft: byEagerness(patience, eagerness),
+        wantedDepth: wantedDepthFor(eagerness),
         settled: false,
         enjoyment: 0,
         detour: null,
       });
     }
+  }
+
+  /** A new Attendee's Eagerness: the average of the configured number of random draws. */
+  function drawEagerness(): number {
+    const { draws } = venue.eagerness;
+    let total = 0;
+    for (let draw = 0; draw < draws; draw++) total += random.next();
+    return total / draws;
+  }
+
+  /**
+   * How far down the Venue an Attendee with this Eagerness wants to stand. Their wanted
+   * row runs from the furthest wanted row for the least eager to the front row for the
+   * most eager, moved nearer or further at random by up to the spread and kept on the
+   * Floor. They want to stand as near the Stage as the front edge of that row: in the front
+   * row, touching the Stage.
+   */
+  function wantedDepthFor(eagerness: number): number {
+    const { furthestWantedRow, wantedRowSpread } = venue.eagerness;
+    const frontRow = venue.stage.row + venue.stage.rows;
+    const spread = (random.next() * 2 - 1) * wantedRowSpread;
+    const byEagernessAlone = byEagerness({ least: furthestWantedRow, most: frontRow }, eagerness);
+    const wantedRow = clamp(byEagernessAlone + spread, frontRow, venue.floor.rows - 1);
+    return wantedRow + venue.attendeeRadius;
   }
 
   /**
@@ -450,7 +517,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * the Stage, stopping when their edge touches it so they never step onto it. Nobody
    * walks closer to another Attendee than the most they may be squashed. Returns where
    * each Attendee who walked started from and which way they were heading, so that
-   * `loseEagernessWhereBlocked` can tell how far they got.
+   * `settleWhereSatisfied` can tell how far they got.
    */
   function walkTowardsStage(dt: number): Walk[] {
     const walks: Walk[] = [];
@@ -460,10 +527,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading });
       const distance = distanceBetween(attendee, target);
       // Following the flow field, walk on through the next cell; at the front of the Floor,
-      // stop when touching the Stage edge.
+      // stop when touching the Stage edge. Either way, stop on reaching the wanted depth.
       const roomAhead = atFront ? distance - venue.attendeeRadius : Infinity;
       if (roomAhead <= 0 || distance === 0) continue;
-      const travel = Math.min(venue.attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
+      const roomToWantedDepth = heading.y < 0 ? (attendee.y - attendee.wantedDepth) / -heading.y : Infinity;
+      const travel = Math.min(attendee.speed * dt, roomAhead, roomToWantedDepth, roomToWalk(attendee, heading));
       attendee.x += heading.x * travel;
       attendee.y += heading.y * travel;
       keepOnFloor(attendee);
@@ -472,16 +540,19 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * An Attendee who got less than a fraction of a full step's walk towards the Stage is
-   * blocked: they lose Eagerness, and Settle when it runs out. Progress is measured once
-   * the Crowd has been pushed apart, because an Attendee who steps forward only to be
-   * pushed straight back again is as blocked as one who could not step at all.
+   * Settles each Attendee who walked and has reached their wanted depth. One who got
+   * less than a fraction of a full step's walk towards the Stage is blocked instead: they
+   * lose patience, and Settle when it runs out. Progress is measured once the Crowd has
+   * been pushed apart, because an Attendee who steps forward only to be pushed straight
+   * back again is as blocked as one who could not step at all.
    */
-  function loseEagernessWhereBlocked(walks: readonly Walk[], dt: number): void {
+  function settleWhereSatisfied(walks: readonly Walk[], dt: number): void {
     for (const { attendee, start, heading } of walks) {
-      if (distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * venue.attendeeSpeed * dt) {
-        attendee.eagernessLeft -= dt;
-        if (attendee.eagernessLeft <= TIME_EPSILON) attendee.settled = true;
+      if (attendee.y <= attendee.wantedDepth + DEPTH_TOLERANCE) {
+        attendee.settled = true;
+      } else if (distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
+        attendee.patienceLeft -= dt;
+        if (attendee.patienceLeft <= TIME_EPSILON) attendee.settled = true;
       }
     }
   }
@@ -1021,7 +1092,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       chooseWaysRoundBarriers();
       const walks = walkTowardsStage(simulated);
       separateCrowd(simulated);
-      loseEagernessWhereBlocked(walks, simulated);
+      settleWhereSatisfied(walks, simulated);
 
       const setOver = setElapsed >= venue.setLength - TIME_EPSILON;
       if (setOver) setElapsed = venue.setLength;
@@ -1042,10 +1113,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         barriers: barrierCentres().map((centre) => ({ cells: barrierCellsAt(centre) })),
         barriersRemaining: venue.barrierAllowance - barriers.size,
         density: measureDensity(),
-        attendees: attendees.map(({ id, x, y, compression, settled, enjoyment }) => ({
+        attendees: attendees.map(({ id, x, y, compression, eagerness, settled, enjoyment }) => ({
           id,
           position: { x, y },
           compression,
+          eagerness,
           settled,
           enjoyment,
         })),
@@ -1174,6 +1246,11 @@ function nearestPointInRegion(point: Position, region: CellRegion): Position {
     x: clamp(point.x, region.column, region.column + region.columns),
     y: clamp(point.y, region.row, region.row + region.rows),
   };
+}
+
+/** The value a range gives an Attendee with this Eagerness, from `least` at 0 to `most` at 1. */
+function byEagerness({ least, most }: EagernessRange, eagerness: number): number {
+  return least + (most - least) * eagerness;
 }
 
 function clamp(value: number, min: number, max: number): number {
