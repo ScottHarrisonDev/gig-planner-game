@@ -129,11 +129,10 @@ export interface EagernessRange {
 }
 
 /**
- * The Enjoyment an Attendee earns per second of the Set. They earn the `fullRate` while
- * they stand in the front row, just in front of the Stage, or beside the Stage (for now:
- * later anywhere in the Front Zone). Behind it the rate fades in a straight line, down to
- * the `furthestBehindFraction` of the full rate once their centre is `fadeRows` cells
- * behind the back of that row. While they stand in a Crush they earn only the
+ * The Enjoyment an Attendee earns per second of the Set. They earn the `fullRate`
+ * anywhere in the Front Zone. Behind it the rate fades in a straight line, down to the
+ * `furthestBehindFraction` of the full rate once their centre is `fadeRows` cells behind
+ * the back of the Front Zone. While they stand in a Crush they earn only the
  * `inCrushFraction` of that.
  */
 export interface EnjoymentCurve {
@@ -496,11 +495,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       stageDistanceCost.push(STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)));
     }
   }
-  /**
-   * The row just in front of the Stage, which every Attendee's Enjoyment is measured
-   * against for now, until Enjoyment is measured against the Front Zone.
-   */
-  const frontRow = venue.stage.row + venue.stage.rows;
   /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
   let crowd!: CrowdGrid;
 
@@ -1121,14 +1115,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /**
    * Gives every Attendee the Enjoyment they earn for `dt` seconds of the Set where they
-   * stand now: the full rate at or ahead of the depth they want, less the further behind
-   * it they are, and only a fraction of that if they are standing in a Crush.
+   * stand now: the full rate anywhere in the Front Zone, less the further behind it they
+   * are, and only a fraction of that if they are standing in a Crush.
    */
   function earnEnjoyment(dt: number): void {
     const crushCells = new Set(crushes.flatMap((crush) => crush.cells.map(cellKey)));
     for (const attendee of attendees) {
       const inCrush = crushCells.has(cellKey(cellOf(attendee)));
-      attendee.enjoyment += enjoymentRate(venue.enjoyment, { y: attendee.y, fullRateRow: frontRow }, inCrush) * dt;
+      attendee.enjoyment += enjoymentRate(venue.enjoyment, venue.frontZoneRows, attendee.y, inCrush) * dt;
     }
   }
 

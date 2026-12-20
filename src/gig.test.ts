@@ -1111,6 +1111,32 @@ describe("Edge Preference", () => {
     }
   });
 
+  it("earns Attendees with an Edge Preference the full rate at their Spot beside the wall, even back along it", () => {
+    // The same Venue as above: the first take the front of the band, those after them drop
+    // back along the wall, all inside the Front Zone.
+    const fullRate = 3;
+    const venue = frontZoneVenue(1, {
+      capacity: 6,
+      arrivalInterval: 3,
+      edgeBandColumns: 1,
+      eagerness: eagerness({ patience: patience(5), crowdAversion: { least: 5, most: 5 } }),
+      enjoyment: { fullRate, fadeRows: 4, furthestBehindFraction: 0.2, inCrushFraction: 1 },
+    });
+    const gig = createGig(venue, SEED);
+    gig.openDoors();
+    stepTimes(gig, 450);
+    const before = new Map(gig.snapshot().attendees.map(({ id, enjoyment }) => [id, enjoyment]));
+    gig.step(0.1);
+    const { attendees } = gig.snapshot();
+
+    const frontOfBand = venue.stage.row + venue.stage.rows;
+    expect(attendees.some((attendee) => attendee.spot!.row > frontOfBand)).toBe(true);
+    for (const { id, settled, edgePreference, position, enjoyment } of attendees) {
+      expect(settled && edgePreference).toBe(true);
+      if (position.y < venue.frontZoneRows) expect((enjoyment - before.get(id)!) / 0.1).toBeCloseTo(fullRate);
+    }
+  });
+
   it("never lets an Attendee with an Edge Preference choose a Spot outside the wall band or behind the Front Zone", () => {
     // More Attendees who prefer an edge than the band has room for, who mind a packed Spot
     // so much that, left to it, they would rather stand in the open further back.
@@ -1335,7 +1361,7 @@ describe("Crush, Severity and Shutdown", () => {
 });
 
 describe("Enjoyment and Score", () => {
-  it("earns an Attendee less Enjoyment while behind the front row, and the full rate once there", () => {
+  it("earns an Attendee less Enjoyment while behind the Front Zone, and the full rate once in it", () => {
     const gig = createGig(
       smallVenue({
         capacity: 1,
@@ -1360,31 +1386,51 @@ describe("Enjoyment and Score", () => {
     }
     const [attendee] = gig.snapshot().attendees;
     expect(attendee!.settled).toBe(true);
-    expect(rates[0]).toBeLessThan(10); // at the back, behind the front row
+    expect(rates[0]).toBeLessThan(10); // at the back, behind the Front Zone
     expect(rates.at(-1)).toBeCloseTo(10); // at their Spot
   });
 
-  it("earns an Attendee stuck behind the front row less than one in it", () => {
+  it("earns the full rate anywhere in the Front Zone, less a few rows behind it and least far behind", () => {
     const enjoyment = { fullRate: 10, fadeRows: 4, furthestBehindFraction: 0.2, inCrushFraction: 1 };
-    // Everyone wants the front row, but it fills up, so those who come later Settle where
-    // they are blocked, behind it.
+    const furthestBehindRate = enjoyment.fullRate * enjoyment.furthestBehindFraction;
+    // The Stage takes rows 0 and 1, so row 2 is the front row of the Floor, and the Front
+    // Zone runs back to row 5. Everyone wants the front, but it fills up, so
+    // those who come later Settle where they are blocked, through the Front Zone and
+    // behind it.
+    const frontZoneRows = 6;
     const gig = createGig(
-      smallVenue({ capacity: 40, arrivalInterval: 0.2, eagerness: eagerness({ patience: patience(1) }), enjoyment }),
+      smallVenue({
+        floor: { columns: 10, rows: 20 },
+        entrance: { column: 5, row: 19, columns: 1 },
+        capacity: 180,
+        arrivalInterval: 0.2,
+        setLength: 120,
+        eagerness: eagerness({ patience: patience(1) }),
+        frontZoneRows,
+        enjoyment,
+      }),
       SEED,
     );
     gig.openDoors();
-    stepTimes(gig, 400);
+    stepTimes(gig, 800);
     const before = new Map(gig.snapshot().attendees.map(({ id, enjoyment }) => [id, enjoyment]));
     gig.step(0.1);
     const { attendees } = gig.snapshot();
     const rateOf = ({ id, enjoyment }: (typeof attendees)[number]) => (enjoyment - before.get(id)!) / 0.1;
 
-    const inFrontRow = attendees.filter(({ settled, position }) => settled && position.y < 3);
-    const stuck = attendees.filter(({ settled, position }) => settled && position.y > 5);
-    expect(inFrontRow.length).toBeGreaterThan(0);
-    expect(stuck.length).toBeGreaterThan(0);
-    for (const attendee of inFrontRow) expect(rateOf(attendee)).toBeCloseTo(10);
-    for (const attendee of stuck) expect(rateOf(attendee)).toBeLessThan(10);
+    const settled = attendees.filter(({ settled }) => settled);
+    const inFrontRow = settled.filter(({ position }) => position.y < 3);
+    const deeperInFrontZone = settled.filter(({ position }) => position.y > 3.5 && position.y < frontZoneRows);
+    const fewRowsBehind = settled.filter(({ position }) => position.y > frontZoneRows + 1 && position.y < frontZoneRows + 3);
+    const farBehind = settled.filter(({ position }) => position.y > frontZoneRows + enjoyment.fadeRows);
+    for (const group of [inFrontRow, deeperInFrontZone, fewRowsBehind, farBehind]) expect(group.length).toBeGreaterThan(0);
+
+    for (const attendee of [...inFrontRow, ...deeperInFrontZone]) expect(rateOf(attendee)).toBeCloseTo(enjoyment.fullRate);
+    for (const attendee of fewRowsBehind) {
+      expect(rateOf(attendee)).toBeLessThan(enjoyment.fullRate);
+      expect(rateOf(attendee)).toBeGreaterThan(furthestBehindRate + 1e-6);
+    }
+    for (const attendee of farBehind) expect(rateOf(attendee)).toBeCloseTo(furthestBehindRate);
   });
 
   it("earns an Attendee in a Crush less Enjoyment than one at the same spot outside a Crush", () => {
