@@ -1,5 +1,15 @@
 import p5 from "p5";
-import type { Cell, Gig, GigSnapshot, Phase, PlanningRefusal, ScoreSnapshot, VenueConfiguration } from "./gig";
+import {
+  barrierCellsAt,
+  type BarrierSnapshot,
+  type Cell,
+  type Gig,
+  type GigSnapshot,
+  type Phase,
+  type PlanningRefusal,
+  type ScoreSnapshot,
+  type VenueConfiguration,
+} from "./gig";
 
 /** Size of one grid cell on screen, in pixels. */
 const CELL_SIZE = 20;
@@ -12,9 +22,9 @@ const MAX_FRAME_TIME = 0.25;
 
 /** What the player is told when the Gig refuses a planning call. */
 const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
-  "no-segments-left": "No Barrier segments left: remove one to place it elsewhere.",
-  "cell-occupied": "That cell is already taken.",
-  "out-of-bounds": "Barriers can only go on the Floor.",
+  "no-barriers-left": "No Barriers left: remove one to place it elsewhere.",
+  "cell-occupied": "A Barrier can't overlap another Barrier or the Entrance.",
+  "out-of-bounds": "Barriers must fit on the Floor.",
   "no-barrier": "There is no Barrier there to remove.",
   "not-planning": "The doors are open: Barriers are locked.",
   "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
@@ -64,13 +74,32 @@ export function renderGig(
       if (p.key === "d" || p.key === "D") view.toggleDensityOverlay();
     };
 
-    p.mousePressed = () => {
+    /** The Venue cell under the mouse, or null when it is off the Venue, such as over the status bar. */
+    const hoveredCell = (): Cell | null => {
       const cell = { column: Math.floor(p.mouseX / CELL_SIZE), row: Math.floor(p.mouseY / CELL_SIZE) };
-      if (cell.column < 0 || cell.column >= venue.floor.columns || cell.row < 0 || cell.row >= venue.floor.rows) {
-        return; // a click outside the Venue, such as on the status bar
+      const inVenue =
+        cell.column >= 0 && cell.column < venue.floor.columns && cell.row >= 0 && cell.row < venue.floor.rows;
+      return inVenue ? cell : null;
+    };
+
+    /**
+     * Whether a Barrier could go on the hovered cell, remembered for that cell until the
+     * next click, so the Gig's check (which routes around every Barrier) isn't run each frame.
+     */
+    let preview: { cell: Cell; canPlace: boolean } | null = null;
+    const canPlaceAt = (cell: Cell): boolean => {
+      if (preview?.cell.column !== cell.column || preview.cell.row !== cell.row) {
+        preview = { cell, canPlace: gig.canPlaceBarrier(cell).accepted };
       }
-      const result = hasBarrier(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
+      return preview.canPlace;
+    };
+
+    p.mousePressed = () => {
+      const cell = hoveredCell();
+      if (!cell) return;
+      const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
       message = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
+      preview = null;
     };
 
     p.draw = () => {
@@ -91,6 +120,8 @@ export function renderGig(
       drawStage(p, venue);
       drawEntrance(p, venue);
       drawBarriers(p, snapshot);
+      const cell = hoveredCell();
+      if (cell && snapshot.phase === "Planning") drawPlacementPreview(p, snapshot, cell, canPlaceAt(cell));
       if (showDensity) drawDensityOverlay(p, snapshot);
       drawAttendees(p, venue, snapshot);
       drawCrushes(p, venue, snapshot);
@@ -241,8 +272,42 @@ function formatPoints(points: number): string {
   return Math.round(points).toLocaleString("en-GB");
 }
 
-function hasBarrier(snapshot: GigSnapshot, cell: Cell): boolean {
-  return snapshot.barriers.some((barrier) => barrier.column === cell.column && barrier.row === cell.row);
+/** The Barrier covering a cell, if any. */
+function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnapshot | undefined {
+  return snapshot.barriers.find((barrier) =>
+    barrier.cells.some((covered) => covered.column === cell.column && covered.row === cell.row),
+  );
+}
+
+/**
+ * Outlines what a click on the hovered cell would do: over a Barrier, that whole Barrier,
+ * which the click would remove; elsewhere, the three cells a new Barrier would cover,
+ * tinted red when it can't go there.
+ */
+function drawPlacementPreview(p: p5, snapshot: GigSnapshot, cell: Cell, canPlace: boolean): void {
+  const existing = barrierCovering(snapshot, cell);
+  p.strokeWeight(2);
+  if (existing) {
+    p.stroke(255, 200, 80);
+    p.noFill();
+    drawCellsOutline(p, existing.cells);
+    return;
+  }
+  if (canPlace) {
+    p.stroke(230);
+    p.fill(150, 160, 175, 110);
+  } else {
+    p.stroke(255, 70, 50);
+    p.fill(255, 40, 40, 90);
+  }
+  drawCellsOutline(p, barrierCellsAt(cell));
+}
+
+/** Draws one rectangle around a run of cells along one row, given left to right. */
+function drawCellsOutline(p: p5, cells: readonly Cell[]): void {
+  const first = cells[0];
+  if (!first) return;
+  p.rect(first.column * CELL_SIZE, first.row * CELL_SIZE, cells.length * CELL_SIZE, CELL_SIZE);
 }
 
 /** Draws the Floor, with its grid during the Planning Phase so the player can see where Barriers go. */
@@ -294,9 +359,7 @@ function drawBarriers(p: p5, snapshot: GigSnapshot): void {
   p.stroke(20);
   p.strokeWeight(1);
   p.fill(150, 160, 175);
-  for (const { column, row } of snapshot.barriers) {
-    p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
-  }
+  for (const { cells } of snapshot.barriers) drawCellsOutline(p, cells);
 }
 
 /** How far a Dancing Attendee sways and bounces from where they stand, in pixels. */
@@ -357,7 +420,7 @@ function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, mes
   const worstSeverity = Math.max(0, ...snapshot.crushes.map((crush) => crush.severity));
   const middle =
     snapshot.phase === "Planning"
-      ? `Barriers left ${snapshot.barrierSegmentsRemaining}`
+      ? `Barriers left: ${snapshot.barriersRemaining}`
       : `Attendees ${snapshot.attendees.length}/${venue.capacity}  Enjoyment ${formatPoints(snapshot.enjoyment)}  Worst Crush ${formatSeverity(worstSeverity, venue)}`;
   p.text(middle, p.width / 2, statusLine);
 
