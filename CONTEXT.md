@@ -26,7 +26,7 @@ The part of the Venue where Attendees can walk and stand.
 _Avoid_: Venue floor, pit
 
 **Entrance**:
-The point at the bottom of the Venue where Attendees arrive.
+The stretch along the bottom of the Venue, nearly as wide as the Stage, where Attendees arrive, each at a random point along it.
 _Avoid_: Door, spawn
 
 ### People
@@ -40,12 +40,19 @@ All the Attendees on the Floor, taken together.
 _Avoid_: Audience, people
 
 **Settled**:
-The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles once their Eagerness no longer drives them to push forward.
+The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, or when they have been blocked for longer than their Eagerness will put up with.
 _Avoid_: Stopped, arrived, idle
 
 **Eagerness**:
-How hard, and for how long, an Attendee pushes towards the Stage before Settling. In the MVP every Attendee has the same Eagerness; later it will vary by Act and be reduced by Security.
+How keen one Attendee is to get close to the Stage. It varies from Attendee to Attendee: the more eager walk faster, put up with being blocked for longer, want to end up nearer the Stage and mind a packed area less. Later it will also vary by Act and be reduced by Security.
 _Avoid_: Aggression
+
+**Edge Preference**:
+A trait some Attendees have of wanting to watch from beside a side wall of the Venue rather than out in the open Floor. It is independent of Eagerness.
+
+**Spot**:
+The place on the Floor an Attendee is currently heading for: the most appealing open space they can reach, given how near the Stage it is, how packed it is, their Eagerness and their Edge Preference. They choose it again when it stops being a good choice.
+_Avoid_: Target, destination
 
 **Dancing**:
 The movement a Settled Attendee makes while watching the Set.
@@ -78,7 +85,7 @@ The Gig being closed early because a Crush reached maximum Severity; this is how
 _Avoid_: Game over, failure
 
 **Enjoyment**:
-What each Attendee builds up for every moment of the Set: more the closer they are to the Stage, less while they are caught in a Crush.
+What each Attendee builds up for every moment of the Set: the most while they are as near the Stage as their Eagerness wants, less the further behind that they are, and less while they are caught in a Crush.
 
 **Score**:
 The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for the final Severity of each Crush.
@@ -89,7 +96,7 @@ The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for t
 The part of a Gig before the Entrance opens, when the player places Barriers.
 
 **Barrier**:
-A fixed obstacle, one grid cell long, that the player places on the Floor to steer Attendees. Each Gig allows only a limited number, and no layout may cut the Entrance off from the front of the Floor.
+A fixed obstacle, three grid cells wide and one deep, that the player places on the Floor to steer Attendees. Each Gig allows only a limited number, and no layout may cut the Entrance off from the front of the Floor.
 _Avoid_: Fence, wall
 
 **Retry**:
