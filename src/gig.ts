@@ -6,6 +6,7 @@
  */
 
 import { computeFlowField, type FlowField } from "./flow-field";
+import { measurePush } from "./push";
 import { createRandom, type Random } from "./random";
 
 export interface Cell {
@@ -344,12 +345,6 @@ const MAX_SEPARATION_TURN = 0.15;
 
 /** How close (in cells) two Attendees' x or y must be for them to count as lined up along the grid. */
 const LINED_UP_TOLERANCE = 1e-6;
-
-/**
- * How far apart (in cells) two Attendees' edges, or an Attendee's edge and an obstacle,
- * may be and still count as touching, so that push passes between them.
- */
-const CONTACT_SLACK = 0.05;
 
 /** Most passes per push of stepping an Attendee out of obstacles, which can sit side by side. */
 const MAX_OBSTACLE_PASSES = 4;
@@ -758,63 +753,19 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Works out how hard each Attendee is being pushed by the Crowd behind them, and so how
-   * compressed they are. Every Attendee who has not Settled pushes towards the Stage.
-   * Working from the back of the Crowd to the front, each Attendee passes on everything
-   * they push or are pushed with to whatever they are touching ahead of them: other
-   * Attendees nearer the Stage, which carry it on, or the Stage or a Barrier, which
-   * absorb it. So push builds up through a deep, unbroken Crowd, Settled Attendees pass
-   * it on without adding any, and a Barrier breaks the chain.
+   * Works out how hard each Attendee is being squashed by the push of the Crowd (see
+   * `measurePush`), and so how compressed they are. Every Attendee who has not Settled
+   * pushes the way they are walking, towards their Spot.
    */
   function measureCompression(): void {
-    const routes = attendees.map((attendee) => {
-      const { heading } = headingTowardsSpot(attendee);
-      return { heading, stillToGo: distanceStillToGo(attendee) };
-    });
-    // Back of the Crowd first: furthest from the Stage, with ties broken by arrival.
-    const order = attendees
-      .map((_, index) => index)
-      .sort((a, b) => routes[b]!.stillToGo - routes[a]!.stillToGo || a - b);
-    const pushReceived = new Array<number>(attendees.length).fill(0);
-    const processed = new Array<boolean>(attendees.length).fill(false);
-
-    for (const index of order) {
-      processed[index] = true;
-      const pusher = attendees[index]!;
-      const push = pushReceived[index]! + (pusher.settled ? 0 : 1);
-      if (push === 0) continue;
-      const { heading } = routes[index]!;
-
-      // Who and what this Attendee leans on, each weighted by how squarely it is ahead.
-      const leanedOn: { index: number; weight: number }[] = [];
-      let absorbed = 0;
-      for (let other = 0; other < attendees.length; other++) {
-        if (processed[other]) continue; // only those nearer the Stage
-        const weight = squarenessAhead(pusher, attendees[other]!, heading, diameter);
-        if (weight > 0) leanedOn.push({ index: other, weight });
-      }
-      for (const obstacle of obstacles) {
-        absorbed += squarenessAhead(pusher, nearestPointInRegion(pusher, obstacle), heading, venue.attendeeRadius);
-      }
-      const total = leanedOn.reduce((sum, { weight }) => sum + weight, absorbed);
-      if (total === 0) continue; // nothing ahead to push against: the push goes into walking
-      for (const { index: other, weight } of leanedOn) pushReceived[other]! += (push * weight) / total;
-    }
-
+    const pushers = attendees.map((attendee) => ({
+      position: { x: attendee.x, y: attendee.y },
+      heading: attendee.settled ? null : headingTowardsSpot(attendee).heading,
+    }));
+    const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles });
     attendees.forEach((attendee, index) => {
-      attendee.compression = 1 - Math.exp(-pushReceived[index]! / venue.crowdStiffness);
+      attendee.compression = 1 - Math.exp(-push[index]! / venue.crowdStiffness);
     });
-  }
-
-  /**
-   * How squarely `point` lies ahead of an Attendee along `heading`, if the Attendee is
-   * touching it (within `reach` of their centre, plus a little slack): from 1 dead ahead
-   * down to 0 at their side. 0 if it is behind them or out of reach.
-   */
-  function squarenessAhead(attendee: Position, point: Position, heading: Position, reach: number): number {
-    const distance = distanceBetween(attendee, point);
-    if (distance === 0 || distance > reach + CONTACT_SLACK) return 0;
-    return Math.max(0, ((point.x - attendee.x) * heading.x + (point.y - attendee.y) * heading.y) / distance);
   }
 
   /**
@@ -1052,20 +1003,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       isFront: (cell) => sameCell(cell, beside),
     });
     return { beside, field };
-  }
-
-  /**
-   * Roughly how far an Attendee is from the Stage: to the middle of the next cell on the
-   * flow field to the front of the Floor and on from there, or at the front, to the
-   * nearest point of the Stage. An Attendee cut off from the front (which pushes never
-   * let happen) counts as already there.
-   */
-  function distanceStillToGo(attendee: Attendee): number {
-    const cell = cellOf(attendee);
-    const fromCell = flowField.distanceToFront(cell);
-    if (fromCell === Infinity) return 0;
-    const next = flowField.nextCell(cell);
-    return fromCell + distanceBetween(attendee, next ? cellCentre(next) : nearestPointInRegion(attendee, venue.stage));
   }
 
   /**

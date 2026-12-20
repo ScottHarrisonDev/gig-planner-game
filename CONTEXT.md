@@ -67,7 +67,7 @@ The total number of Attendees who will arrive during a Gig.
 The fixed length of time the Act performs. It starts when the Entrance opens, and reaching its end without a Shutdown completes the Gig.
 
 **Compression**:
-How hard one Attendee is being squashed by the push of the Crowd behind them, from none rising towards fully squashed. Push from Attendees who have not Settled passes forward through everyone they touch until the Stage or a Barrier absorbs it.
+How hard one Attendee is being squashed by the push of the Crowd, from none rising towards fully squashed. Each Attendee who has not Settled pushes the way they are walking, and the push passes on through everyone they touch that way. Only push that the Stage or a Barrier absorbs, or that meets push coming the other way, squashes anyone: push pressed into a side wall or open space does not.
 _Avoid_: Squish, overlap
 
 **Density**:

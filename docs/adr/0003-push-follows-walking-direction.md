@@ -12,3 +12,6 @@ Attendees now head for a Spot chosen by Eagerness, Edge Preference and how open 
 
 - A sideways shove against a Barrier now counts as pressure, so a Barrier placed along the flow can collect push as well as one placed across it.
 - Push pressed into a side wall still isn't counted. Edge-preferring Attendees pressing towards a wall don't build up Density against it.
+- A Settled Attendee, who has no way of their own to push, passes push on the way it reached them. Push that reaches them sideways goes on sideways, not towards the Stage.
+- Only push that ends up absorbed squashes anyone, all along the chain it passed through. Push that runs into a side wall or out into open space squashes nobody, so neither a line of Attendees pressing towards a wall nor a Crowd walking along together builds up Density.
+- When two Attendees walk into each other, their pushes stop each other just as the Stage or a Barrier would. Each squashes the other and goes no further. Without this, Attendees closing in on the same Spot from both sides would build up no pressure at all.
