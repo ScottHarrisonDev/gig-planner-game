@@ -20,6 +20,7 @@ export const clubVenue: VenueConfiguration = {
     patience: { least: 4, most: 12 },
     furthestWantedRow: 15,
     wantedRowSpread: 2,
+    crowdAversion: { least: 2, most: 0.2 },
   },
   densityThreshold: 1.6,
   maxSeverity: 10,

@@ -101,6 +101,11 @@ export interface EagernessConfiguration {
   readonly furthestWantedRow: number;
   /** How many rows nearer or further an Attendee may want to stand than their Eagerness alone gives, at random. */
   readonly wantedRowSpread: number;
+  /**
+   * How much a packed Spot puts an Attendee off: for each Attendee packed into it, a
+   * Spot counts as this many rows further from the row they want.
+   */
+  readonly crowdAversion: EagernessRange;
 }
 
 /** A value for the least eager Attendee and one for the most eager. */
@@ -140,6 +145,8 @@ export interface AttendeeSnapshot {
   readonly compression: number;
   /** How keen the Attendee is to get close to the Stage, from 0 (the least eager) to 1 (the most). */
   readonly eagerness: number;
+  /** The cell of the Spot the Attendee is heading for, or Settled in; null until they first choose one. */
+  readonly spot: Cell | null;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
   readonly settled: boolean;
   /** The Enjoyment the Attendee has built up so far. */
@@ -286,8 +293,33 @@ const SEPARATION_SLACK = 1e-3;
  */
 const BLOCKED_PROGRESS = 0.5;
 
-/** How far (in cells) an Attendee may be short of their wanted depth and still count as there, to absorb rounding. */
-const DEPTH_TOLERANCE = 1e-6;
+/**
+ * How much a Spot's distance from the Stage counts against it, per cell, where one row
+ * away from the row an Attendee wants counts 1. Under 1, so the wanted row still wins
+ * over getting nearer; it mostly tells apart Spots in the same row, off to the side.
+ */
+const STAGE_DISTANCE_WEIGHT = 0.5;
+
+/**
+ * How much the walk from an Attendee to a Spot counts against it, per cell walked:
+ * enough to prefer the nearer of two otherwise equal Spots.
+ */
+const NEARNESS_WEIGHT = 0.1;
+
+/** How close (in counts against a Spot) two Spots must be to count as equally appealing, to absorb rounding. */
+const EQUAL_APPEAL_TOLERANCE = 1e-6;
+
+/** How much an Attendee in a cell next to a Spot (sideways or diagonally) counts towards how packed it is, against 1 for one in it. */
+const NEIGHBOUR_PACKING = 0.25;
+
+/** How often, in seconds, a walking Attendee considers choosing another Spot. */
+const SPOT_RECHOOSE_INTERVAL = 0.5;
+
+/** How much better another Spot must count than an Attendee's own before they change to it, so they don't dither. */
+const SPOT_SWITCH_MARGIN = 0.1;
+
+/** How close (in cells) an Attendee must be to where they mean to stand in their Spot to have reached it. */
+const SPOT_REACHED_TOLERANCE = 1e-3;
 
 /** The most a lined-up pair of Attendees' push apart is turned from the line between them, in radians. */
 const MAX_SEPARATION_TURN = 0.15;
@@ -365,11 +397,14 @@ interface Attendee {
   readonly speed: number;
   /** Seconds of being blocked the Attendee will still put up with before Settling. */
   patienceLeft: number;
-  /**
-   * How far down the Venue the Attendee wants to stand: they Settle once their centre is
-   * no further down than this.
-   */
-  readonly wantedDepth: number;
+  /** The row the Attendee wants to stand in, not always a whole number. */
+  readonly wantedRow: number;
+  /** How much a packed Spot puts the Attendee off (see `EagernessConfiguration.crowdAversion`). */
+  readonly crowdAversion: number;
+  /** The Spot the Attendee is heading for, or Settled in; null until they first choose one. */
+  spot: Cell | null;
+  /** When, in seconds into the Set, the Attendee next considers choosing another Spot. */
+  nextSpotChoice: number;
   settled: boolean;
   enjoyment: number;
   /** The side chosen round the Barrier straight ahead, kept until the Attendee is past it. */
@@ -414,6 +449,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   let barrierAtCell!: Map<string, Cell>;
   let waysRound!: Map<string, Partial<Record<Side, WayRound>>>;
+  /**
+   * Every cell an Attendee could choose as a Spot: open Floor joined to the front, worked
+   * out when the doors open. The way to each cell needed so far (a Spot, or where an
+   * Attendee stood while choosing one) is kept, keyed by its `cellKey`, for the rest of the Set.
+   */
+  let spotCells!: Cell[];
+  let waysToSpots!: Map<string, FlowField>;
 
   /** Goes to the Planning Phase with the Barriers as they are and nothing left from any earlier Set. */
   function returnToPlanning(): void {
@@ -427,6 +469,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     random = createRandom(seed);
     barrierAtCell = new Map();
     waysRound = new Map();
+    spotCells = [];
+    waysToSpots = new Map();
   }
   returnToPlanning();
 
@@ -448,7 +492,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       const arrival = findRoomAtEntrance();
       if (!arrival) return;
       const eagerness = drawEagerness();
-      const { speed, patience } = venue.eagerness;
+      const { speed, patience, crowdAversion } = venue.eagerness;
       attendees.push({
         id: attendees.length,
         ...arrival,
@@ -456,7 +500,10 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         eagerness,
         speed: venue.attendeeSpeed * byEagerness(speed, eagerness),
         patienceLeft: byEagerness(patience, eagerness),
-        wantedDepth: wantedDepthFor(eagerness),
+        wantedRow: wantedRowFor(eagerness),
+        crowdAversion: byEagerness(crowdAversion, eagerness),
+        spot: null,
+        nextSpotChoice: 0,
         settled: false,
         enjoyment: 0,
         detour: null,
@@ -473,19 +520,16 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * How far down the Venue an Attendee with this Eagerness wants to stand. Their wanted
-   * row runs from the furthest wanted row for the least eager to the front row for the
-   * most eager, moved nearer or further at random by up to the spread and kept on the
-   * Floor. They want to stand as near the Stage as the front edge of that row: in the front
-   * row, touching the Stage.
+   * The row an Attendee with this Eagerness wants to stand in: from the furthest wanted
+   * row for the least eager to the front row for the most eager, moved nearer or further
+   * at random by up to the spread and kept on the Floor.
    */
-  function wantedDepthFor(eagerness: number): number {
+  function wantedRowFor(eagerness: number): number {
     const { furthestWantedRow, wantedRowSpread } = venue.eagerness;
     const frontRow = venue.stage.row + venue.stage.rows;
     const spread = (random.next() * 2 - 1) * wantedRowSpread;
     const byEagernessAlone = byEagerness({ least: furthestWantedRow, most: frontRow }, eagerness);
-    const wantedRow = clamp(byEagernessAlone + spread, frontRow, venue.floor.rows - 1);
-    return wantedRow + venue.attendeeRadius;
+    return clamp(byEagernessAlone + spread, frontRow, venue.floor.rows - 1);
   }
 
   /**
@@ -511,27 +555,21 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Moves every Attendee who has not Settled at a constant speed towards the Stage. Away from the front of
-   * the Floor they follow the flow field around the Barriers, heading for the middle of
-   * the next cell on the way. At the front they head straight for the nearest point of
-   * the Stage, stopping when their edge touches it so they never step onto it. Nobody
-   * walks closer to another Attendee than the most they may be squashed. Returns where
-   * each Attendee who walked started from and which way they were heading, so that
-   * `settleWhereSatisfied` can tell how far they got.
+   * Moves every Attendee who has not Settled at their own speed towards their Spot,
+   * following the way there around the Barriers, through the middle of each cell on the
+   * way, and stopping where they mean to stand in it. Nobody walks closer to another
+   * Attendee than the most they may be squashed. Returns where each Attendee who walked
+   * started from and which way they were heading, so that `settleWhereSatisfied` can tell
+   * how far they got.
    */
-  function walkTowardsStage(dt: number): Walk[] {
+  function walkTowardsSpots(dt: number): Walk[] {
     const walks: Walk[] = [];
     for (const attendee of attendees) {
       if (attendee.settled) continue;
-      const { target, atFront, heading } = headingTowardsStage(attendee);
+      const { target, roomAhead, heading } = headingTowardsSpot(attendee);
       walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading });
-      const distance = distanceBetween(attendee, target);
-      // Following the flow field, walk on through the next cell; at the front of the Floor,
-      // stop when touching the Stage edge. Either way, stop on reaching the wanted depth.
-      const roomAhead = atFront ? distance - venue.attendeeRadius : Infinity;
-      if (roomAhead <= 0 || distance === 0) continue;
-      const roomToWantedDepth = heading.y < 0 ? (attendee.y - attendee.wantedDepth) / -heading.y : Infinity;
-      const travel = Math.min(attendee.speed * dt, roomAhead, roomToWantedDepth, roomToWalk(attendee, heading));
+      if (roomAhead <= 0 || distanceBetween(attendee, target) === 0) continue;
+      const travel = Math.min(attendee.speed * dt, roomAhead, roomToWalk(attendee, heading));
       attendee.x += heading.x * travel;
       attendee.y += heading.y * travel;
       keepOnFloor(attendee);
@@ -540,15 +578,15 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Settles each Attendee who walked and has reached their wanted depth. One who got
-   * less than a fraction of a full step's walk towards the Stage is blocked instead: they
+   * Settles each Attendee who walked and has reached their Spot. One who got less than a
+   * fraction of a full step's walk towards it is blocked instead: they
    * lose patience, and Settle when it runs out. Progress is measured once the Crowd has
    * been pushed apart, because an Attendee who steps forward only to be pushed straight
    * back again is as blocked as one who could not step at all.
    */
   function settleWhereSatisfied(walks: readonly Walk[], dt: number): void {
     for (const { attendee, start, heading } of walks) {
-      if (attendee.y <= attendee.wantedDepth + DEPTH_TOLERANCE) {
+      if (attendee.spot && distanceBetween(attendee, standingPointIn(attendee.spot)) <= SPOT_REACHED_TOLERANCE) {
         attendee.settled = true;
       } else if (distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
         attendee.patienceLeft -= dt;
@@ -702,8 +740,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   function measureCompression(): void {
     const routes = attendees.map((attendee) => {
-      const { target, heading } = headingTowardsStage(attendee);
-      return { heading, stillToGo: distanceStillToGo(attendee, target) };
+      const { heading } = headingTowardsSpot(attendee);
+      return { heading, stillToGo: distanceStillToGo(attendee) };
     });
     // Back of the Crowd first: furthest from the Stage, with ties broken by arrival.
     const order = attendees
@@ -752,39 +790,167 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Where an Attendee is heading for next on their way to the Stage. Away from the front
-   * of the Floor they follow the flow field around the Barriers to the middle of the
-   * next cell; at the front they head for the nearest point of the Stage. `heading` is
-   * the unit direction there (straight up the Venue if they are already on the spot).
+   * Where an Attendee is heading for next on their way to their Spot: towards the end of
+   * a Barrier they are going round until they are beside it, then along the way to the
+   * Spot, to the middle of the next cell; in or next to the Spot, to where they mean to
+   * stand in it.
+   * An Attendee who has not chosen a Spot yet heads for the front of the Floor and then
+   * the nearest point of the Stage. `heading` is the unit direction there (straight up
+   * the Venue if they are already on the spot), and `roomAhead` how far they may walk
+   * before stopping there: unlimited while passing through a cell on the way.
    */
-  function headingTowardsStage(attendee: Attendee): { target: Position; atFront: boolean; heading: Position } {
-    const next = nextCellTowardsStage(attendee);
-    const target = next ? { x: next.column + 0.5, y: next.row + 0.5 } : nearestPointInRegion(attendee, venue.stage);
+  function headingTowardsSpot(attendee: Attendee): { target: Position; roomAhead: number; heading: Position } {
+    const cell = cellOf(attendee);
+    const { spot, detour } = attendee;
+    const way = detour && wayRoundFor(detour);
+    const next = way?.field.nextCell(cell) ?? (spot ? wayToSpot(spot) : flowField).nextCell(cell);
+    let target: Position;
+    let roomAhead = Infinity;
+    if (next && !(spot && sameCell(next, spot))) {
+      target = cellCentre(next);
+    } else if (spot) {
+      target = standingPointIn(spot);
+      roomAhead = distanceBetween(attendee, target);
+    } else {
+      target = nearestPointInRegion(attendee, venue.stage);
+      roomAhead = distanceBetween(attendee, target) - venue.attendeeRadius;
+    }
     const distance = distanceBetween(attendee, target);
     const heading = distance > 0
       ? { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance }
       : { x: 0, y: -1 };
-    return { target, atFront: !next, heading };
+    return { target, roomAhead, heading };
   }
 
   /**
-   * The cell an Attendee steps into next on their way to the front of the Floor: towards
-   * the end of a Barrier they are going round until they are beside it, otherwise along
-   * the flow field. Undefined at the front.
+   * Where an Attendee stands in a Spot: its middle, or in a Spot beside the Stage, as near
+   * its middle as they can get while touching the Stage.
    */
-  function nextCellTowardsStage(attendee: Attendee): Cell | undefined {
-    const cell = cellOf(attendee);
-    const way = attendee.detour && wayRoundFor(attendee.detour);
-    return way?.field.nextCell(cell) ?? flowField.nextCell(cell);
+  function standingPointIn(spot: Cell): Position {
+    const middle = cellCentre(spot);
+    if (flowField.distanceToFront(spot) > 0) return middle;
+    const edge = nearestPointInRegion(middle, venue.stage);
+    const away = distanceBetween(middle, edge);
+    return {
+      x: edge.x + ((middle.x - edge.x) / away) * venue.attendeeRadius,
+      y: edge.y + ((middle.y - edge.y) / away) * venue.attendeeRadius,
+    };
+  }
+
+  /** The way to a cell around the Barriers from anywhere, worked out the first time it is needed. */
+  function wayToSpot(spot: Cell): FlowField {
+    let field = waysToSpots.get(cellKey(spot));
+    if (!field) {
+      field = computeFlowField({
+        columns: venue.floor.columns,
+        rows: venue.floor.rows,
+        isWalkable: isOpenFloor,
+        isFront: (cell) => sameCell(cell, spot),
+      });
+      waysToSpots.set(cellKey(spot), field);
+    }
+    return field;
+  }
+
+  /**
+   * Lets each walking Attendee who is due to consider their Spot choose the most
+   * appealing one (see `spotCost`), picking at random between equally appealing ones.
+   * They keep the one they have unless another is clearly better, for example because
+   * theirs has filled up. A new Spot means a new way there, so they forget any side they
+   * chose round a Barrier.
+   */
+  function chooseSpots(): void {
+    const packing = measurePacking();
+    for (const attendee of attendees) {
+      if (attendee.settled) continue;
+      if (attendee.spot && setElapsed < attendee.nextSpotChoice - TIME_EPSILON) continue;
+      attendee.nextSpotChoice = setElapsed + SPOT_RECHOOSE_INTERVAL;
+      const best = mostAppealingSpot(attendee, packing);
+      const current = attendee.spot;
+      if (!best || (current && spotCost(attendee, current, packing) - spotCost(attendee, best, packing) <= SPOT_SWITCH_MARGIN)) {
+        continue;
+      }
+      attendee.spot = best;
+      attendee.detour = null;
+    }
+  }
+
+  /** The most appealing Spot for an Attendee, picked at random from any equally appealing ones. */
+  function mostAppealingSpot(attendee: Attendee, packing: readonly number[]): Cell | undefined {
+    let equallyBest: Cell[] = [];
+    let bestCost = Infinity;
+    for (const cell of spotCells) {
+      const cost = spotCost(attendee, cell, packing);
+      if (cost < bestCost - EQUAL_APPEAL_TOLERANCE) {
+        equallyBest = [cell];
+        bestCost = cost;
+      } else if (cost <= bestCost + EQUAL_APPEAL_TOLERANCE) {
+        equallyBest.push(cell);
+        bestCost = Math.min(bestCost, cost);
+      }
+    }
+    return equallyBest.length > 1 ? equallyBest[Math.floor(random.next() * equallyBest.length)] : equallyBest[0];
+  }
+
+  /**
+   * How much counts against a Spot for an Attendee: the lower, the more appealing. It
+   * adds up how many rows it is from the row they want, how far it is from the Stage, how
+   * packed it is (by other Attendees in it and, less, in the cells around it) weighted by
+   * how much that puts them off, and a little for how far they would walk to it round
+   * the Barriers.
+   */
+  function spotCost(attendee: Attendee, spot: Cell, packing: readonly number[]): number {
+    const middle = cellCentre(spot);
+    const standing = cellOf(attendee);
+    const packed = packingAt(packing, spot) - packingShare(standing, spot);
+    // Steps cost the same both ways, so the way to where the Attendee stands from
+    // anywhere also gives the walk from them to anywhere.
+    const walk = wayToSpot(standing).distanceToFront(spot);
+    return (
+      Math.abs(spot.row - attendee.wantedRow) +
+      STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)) +
+      attendee.crowdAversion * packed +
+      NEARNESS_WEIGHT * walk
+    );
+  }
+
+  /**
+   * How packed every cell of the Venue is, indexed `row × columns + column`: 1 for each
+   * Attendee standing in it and `NEIGHBOUR_PACKING` for each in a cell around it.
+   */
+  function measurePacking(): number[] {
+    const { columns, rows } = venue.floor;
+    const packing = new Array<number>(columns * rows).fill(0);
+    for (const attendee of attendees) {
+      const standing = cellOf(attendee);
+      for (let row = standing.row - 1; row <= standing.row + 1; row++) {
+        for (let column = standing.column - 1; column <= standing.column + 1; column++) {
+          if (column < 0 || column >= columns || row < 0 || row >= rows) continue;
+          packing[row * columns + column]! += packingShare(standing, { column, row });
+        }
+      }
+    }
+    return packing;
+  }
+
+  /** How packed a cell is, from `measurePacking`. */
+  function packingAt(packing: readonly number[], cell: Cell): number {
+    return packing[cell.row * venue.floor.columns + cell.column]!;
+  }
+
+  /** How much one Attendee standing in a cell adds to how packed another cell is. */
+  function packingShare(standing: Cell, cell: Cell): number {
+    const apart = Math.max(Math.abs(standing.column - cell.column), Math.abs(standing.row - cell.row));
+    return apart === 0 ? 1 : apart === 1 ? NEIGHBOUR_PACKING : 0;
   }
 
   /**
    * Settles which way round a Barrier each walking Attendee goes. An Attendee past the
    * Barrier they were going round forgets it. One with no side chosen whose way straight
-   * towards the Stage runs into a Barrier, with the ways round each end about as long as
-   * each other from where they would run into it, picks one at random and keeps to it
-   * until past that Barrier. When one way is clearly shorter they choose nothing, as the
-   * flow field already takes it.
+   * up the Venue runs into a Barrier with their Spot beyond it, with the ways round each
+   * end to the Spot about as long as each other from where they would run into it, picks
+   * one at random and keeps to it until past that Barrier. When one way is clearly
+   * shorter they choose nothing, as the way to their Spot already takes it.
    */
   function chooseWaysRoundBarriers(): void {
     for (const attendee of attendees) {
@@ -794,12 +960,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (attendee.detour) continue;
 
       const barrier = barrierStraightAhead(cell);
-      if (!barrier) continue;
+      const { spot } = attendee;
+      if (!barrier || !spot || spot.row >= barrier.row) continue;
       // Measured from the cell just in front of the Barrier: from further back, diagonal
       // steps would hide most of the difference between the two ways round.
       const inFront = { column: cell.column, row: barrier.row + 1 };
-      const left = lengthOfWayRound(inFront, { barrier, side: "left" });
-      const right = lengthOfWayRound(inFront, { barrier, side: "right" });
+      const left = lengthOfWayRound(inFront, { barrier, side: "left" }, spot);
+      const right = lengthOfWayRound(inFront, { barrier, side: "right" }, spot);
       if (left === Infinity || right === Infinity || Math.abs(left - right) > EQUAL_ROUTES_TOLERANCE) continue;
       attendee.detour = { barrier, side: random.next() < 0.5 ? "left" : "right" };
     }
@@ -826,11 +993,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     return waysRound.get(cellKey(barrier))?.[side];
   }
 
-  /** How far it is from a cell to the front of the Floor going round one end of a Barrier. */
-  function lengthOfWayRound(cell: Cell, detour: Detour): number {
+  /** How far it is from a cell to a Spot going round one end of a Barrier. */
+  function lengthOfWayRound(cell: Cell, detour: Detour, spot: Cell): number {
     const way = wayRoundFor(detour);
     if (!way) return Infinity;
-    return way.field.distanceToFront(cell) + flowField.distanceToFront(way.beside);
+    return way.field.distanceToFront(cell) + wayToSpot(spot).distanceToFront(way.beside);
   }
 
   /**
@@ -854,13 +1021,17 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Roughly how far an Attendee still has to go to reach the Stage: along the flow field
-   * to the front of the Floor, then on to the Stage. An Attendee cut off from the front
-   * (which pushes never let happen) counts as already there.
+   * Roughly how far an Attendee is from the Stage: to the middle of the next cell on the
+   * flow field to the front of the Floor and on from there, or at the front, to the
+   * nearest point of the Stage. An Attendee cut off from the front (which pushes never
+   * let happen) counts as already there.
    */
-  function distanceStillToGo(attendee: Attendee, target: Position): number {
-    const fromCell = flowField.distanceToFront(cellOf(attendee));
-    return (fromCell === Infinity ? 0 : fromCell) + distanceBetween(attendee, target);
+  function distanceStillToGo(attendee: Attendee): number {
+    const cell = cellOf(attendee);
+    const fromCell = flowField.distanceToFront(cell);
+    if (fromCell === Infinity) return 0;
+    const next = flowField.nextCell(cell);
+    return fromCell + distanceBetween(attendee, next ? cellCentre(next) : nearestPointInRegion(attendee, venue.stage));
   }
 
   /**
@@ -1070,6 +1241,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       waysRound = new Map(
         centres.map((centre) => [cellKey(centre), { left: wayRound(centre, "left"), right: wayRound(centre, "right") }]),
       );
+      spotCells = [];
+      for (let row = 0; row < venue.floor.rows; row++) {
+        for (let column = 0; column < venue.floor.columns; column++) {
+          const cell = { column, row };
+          if (isOpenFloor(cell) && flowField.reachesFront(cell)) spotCells.push(cell);
+        }
+      }
       admitArrivals();
     },
 
@@ -1089,8 +1267,9 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       // Only simulate the part of this step that falls inside the Set.
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
+      chooseSpots();
       chooseWaysRoundBarriers();
-      const walks = walkTowardsStage(simulated);
+      const walks = walkTowardsSpots(simulated);
       separateCrowd(simulated);
       settleWhereSatisfied(walks, simulated);
 
@@ -1113,11 +1292,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         barriers: barrierCentres().map((centre) => ({ cells: barrierCellsAt(centre) })),
         barriersRemaining: venue.barrierAllowance - barriers.size,
         density: measureDensity(),
-        attendees: attendees.map(({ id, x, y, compression, eagerness, settled, enjoyment }) => ({
+        attendees: attendees.map(({ id, x, y, compression, eagerness, spot, settled, enjoyment }) => ({
           id,
           position: { x, y },
           compression,
           eagerness,
+          spot: spot && { column: spot.column, row: spot.row },
           settled,
           enjoyment,
         })),
@@ -1175,6 +1355,11 @@ function regionContains(region: CellRegion, cell: Cell): boolean {
     cell.column >= region.column && cell.column < region.column + region.columns &&
     cell.row >= region.row && cell.row < region.row + region.rows
   );
+}
+
+/** The middle of a cell. */
+function cellCentre({ column, row }: Cell): Position {
+  return { x: column + 0.5, y: row + 0.5 };
 }
 
 function sameCell(a: Cell, b: Cell): boolean {

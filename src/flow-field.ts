@@ -76,33 +76,28 @@ export function computeFlowField(grid: Grid): FlowField {
     return steps;
   }
 
-  // Dijkstra outwards from every front cell. The grid is small, so a linear scan for
-  // the nearest unsettled cell is fast enough and keeps the order fully deterministic.
+  // Dijkstra outwards from every front cell. The queue breaks ties between equally near
+  // cells by the order they were queued in, so the result is fully deterministic.
   const distance = new Array<number>(columns * rows).fill(Infinity);
   const settled = new Array<boolean>(columns * rows).fill(false);
-  const frontier: Cell[] = [];
+  const queue = createQueue();
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {
       const cell = { column, row };
       if (walkable(cell) && grid.isFront(cell)) {
         distance[index(cell)] = 0;
-        frontier.push(cell);
+        queue.push(cell, 0);
       }
     }
   }
-  while (frontier.length > 0) {
-    let nearest = 0;
-    for (let i = 1; i < frontier.length; i++) {
-      if (distance[index(frontier[i]!)]! < distance[index(frontier[nearest]!)]!) nearest = i;
-    }
-    const cell = frontier.splice(nearest, 1)[0]!;
+  for (let cell = queue.pop(); cell; cell = queue.pop()) {
     if (settled[index(cell)]) continue;
     settled[index(cell)] = true;
     for (const step of stepsFrom(cell)) {
       const through = distance[index(cell)]! + step.cost;
       if (through < distance[index(step.cell)]!) {
         distance[index(step.cell)] = through;
-        frontier.push(step.cell);
+        queue.push(step.cell, through);
       }
     }
   }
@@ -126,6 +121,55 @@ export function computeFlowField(grid: Grid): FlowField {
         }
       }
       return best;
+    },
+  };
+}
+
+/** A queue entry: a cell, how far it is, and when it was queued. */
+interface Queued {
+  readonly cell: Cell;
+  readonly distance: number;
+  readonly order: number;
+}
+
+/**
+ * A priority queue of cells (a binary heap): `pop` gives the nearest cell, and the
+ * earliest queued of equally near cells.
+ */
+function createQueue(): { push(cell: Cell, distance: number): void; pop(): Cell | undefined } {
+  const heap: Queued[] = [];
+  let queued = 0;
+  const before = (a: Queued, b: Queued) => a.distance < b.distance || (a.distance === b.distance && a.order < b.order);
+  const swap = (i: number, j: number) => {
+    [heap[i], heap[j]] = [heap[j]!, heap[i]!];
+  };
+  return {
+    push(cell, distance) {
+      heap.push({ cell, distance, order: queued++ });
+      for (let i = heap.length - 1; i > 0; ) {
+        const parent = (i - 1) >> 1;
+        if (!before(heap[i]!, heap[parent]!)) break;
+        swap(i, parent);
+        i = parent;
+      }
+    },
+    pop() {
+      const top = heap[0];
+      const last = heap.pop();
+      if (heap.length > 0 && last) {
+        heap[0] = last;
+        for (let i = 0; ; ) {
+          const left = 2 * i + 1;
+          const right = left + 1;
+          let first = i;
+          if (left < heap.length && before(heap[left]!, heap[first]!)) first = left;
+          if (right < heap.length && before(heap[right]!, heap[first]!)) first = right;
+          if (first === i) break;
+          swap(i, first);
+          i = first;
+        }
+      }
+      return top?.cell;
     },
   };
 }
