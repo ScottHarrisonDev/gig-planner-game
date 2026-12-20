@@ -1,10 +1,10 @@
 /**
  * How fast an Attendee builds up Enjoyment where they stand. Internal to the Gig.
  *
- * Enjoyment is measured against the depth each Attendee wants, not against the Stage
- * alone: anyone at or ahead of the row their Eagerness wants earns the full rate, however
- * far back that row is, and the rate fades the further behind it they stand. Being in a
- * Crush cuts it to a fraction. Edge Preference plays no part.
+ * Anyone at or ahead of the full-rate row earns the full rate, and the rate fades the
+ * further behind it they stand. Being in a Crush cuts it to a fraction. Edge Preference
+ * plays no part. For now the Gig gives every Attendee the front row as their full-rate
+ * row, until Enjoyment is measured against the Front Zone.
  */
 
 import type { EnjoymentCurve } from "./gig";
@@ -13,8 +13,8 @@ import type { EnjoymentCurve } from "./gig";
 export interface Enjoyer {
   /** How far back the Attendee's centre is, in cells. */
   readonly y: number;
-  /** The row the Attendee wants to stand in; it may lie between rows. */
-  readonly wantedRow: number;
+  /** The row behind which the Attendee's Enjoyment starts to fade; it may lie between rows. */
+  readonly fullRateRow: number;
 }
 
 /** The Enjoyment an Attendee earns per second of the Set where they stand now. */
@@ -27,9 +27,9 @@ export function enjoymentRate(curve: EnjoymentCurve, attendee: Enjoyer, inCrush:
 }
 
 /**
- * How many rows behind their wanted depth an Attendee stands: 0 anywhere in the row
- * nearest the depth they want (where a Spot at that depth lies), or ahead of it.
+ * How many rows behind their full-rate row an Attendee stands: 0 anywhere in the row
+ * nearest it, or ahead of it.
  */
-function rowsBehind({ y, wantedRow }: Enjoyer): number {
-  return Math.max(0, y - (Math.round(wantedRow) + 1));
+function rowsBehind({ y, fullRateRow }: Enjoyer): number {
+  return Math.max(0, y - (Math.round(fullRateRow) + 1));
 }

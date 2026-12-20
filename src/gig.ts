@@ -76,6 +76,12 @@ export interface VenueConfiguration {
    */
   readonly edgePreferenceShare: number;
   /**
+   * How many rows deep the Front Zone is: the part of the Floor nearest the Stage, counted
+   * from the top of the Venue, so it takes in the Floor beside the Stage too. It is where
+   * every Attendee wants to be.
+   */
+  readonly frontZoneRows: number;
+  /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
    */
@@ -94,6 +100,8 @@ export interface VenueConfiguration {
  * Each Attendee's Eagerness runs from 0 (the least eager) to 1 (the most eager). It is
  * the average of `draws` random numbers, so the more draws, the more Attendees fall near
  * the middle. Everything it sets runs in a straight line from the least to the most eager.
+ * It does not set where anyone wants to end up: everyone wants to be as near the Stage as
+ * they can.
  */
 export interface EagernessConfiguration {
   /** How many random numbers from 0 to 1 are averaged for each Attendee's Eagerness: 1 spreads it evenly. */
@@ -103,15 +111,8 @@ export interface EagernessConfiguration {
   /** How long, in seconds, an Attendee keeps pushing on while blocked before they Settle. */
   readonly patience: EagernessRange;
   /**
-   * The row the least eager want to stand in; the most eager want the front row, just in
-   * front of the Stage. An Attendee Settles once they are as near the Stage as the row they want.
-   */
-  readonly furthestWantedRow: number;
-  /** How many rows nearer or further an Attendee may want to stand than their Eagerness alone gives, at random. */
-  readonly wantedRowSpread: number;
-  /**
    * How much a packed Spot puts an Attendee off: for each Attendee packed into it, a
-   * Spot counts as this many rows further from the row they want.
+   * Spot counts as this many cells further from the Stage.
    */
   readonly crowdAversion: EagernessRange;
 }
@@ -124,10 +125,11 @@ export interface EagernessRange {
 
 /**
  * The Enjoyment an Attendee earns per second of the Set. They earn the `fullRate` while
- * they stand in or ahead of the row nearest the depth their Eagerness wants. Behind it the
- * rate fades in a straight line, down to the `furthestBehindFraction` of the full rate
- * once their centre is `fadeRows` cells behind the back of that row. While they stand in a
- * Crush they earn only the `inCrushFraction` of that.
+ * they stand in the front row, just in front of the Stage, or beside the Stage (for now:
+ * later anywhere in the Front Zone). Behind it the rate fades in a straight line, down to
+ * the `furthestBehindFraction` of the full rate once their centre is `fadeRows` cells
+ * behind the back of that row. While they stand in a Crush they earn only the
+ * `inCrushFraction` of that.
  */
 export interface EnjoymentCurve {
   readonly fullRate: number;
@@ -306,11 +308,11 @@ const SEPARATION_SLACK = 1e-3;
 const BLOCKED_PROGRESS = 0.5;
 
 /**
- * How much a Spot's distance from the Stage counts against it, per cell, where one row
- * away from the row an Attendee wants counts 1. Under 1, so the wanted row still wins
- * over getting nearer; it mostly tells apart Spots in the same row, off to the side.
+ * How much a Spot's distance from the Stage counts against it, per cell. It is the yardstick
+ * for everything else that counts against a Spot, and outweighs them all but a packed Spot
+ * for the Attendees whom that puts off most.
  */
-const STAGE_DISTANCE_WEIGHT = 0.5;
+const STAGE_DISTANCE_WEIGHT = 1;
 
 /**
  * How much the walk from an Attendee to a Spot counts against it, per cell walked:
@@ -321,10 +323,9 @@ const NEARNESS_WEIGHT = 0.1;
 /**
  * How much each column between a Spot and the nearer side wall counts against it for an
  * Attendee with an Edge Preference. More than a cell's distance from the Stage counts, so
- * they keep to the wall rather than drift in towards the Stage, but no more than a row
- * away from the row they want, so their depth still follows their Eagerness.
+ * they keep to the wall rather than drift in towards the Stage.
  */
-const EDGE_WEIGHT = 1;
+const EDGE_WEIGHT = 2;
 
 /** Mixed into the seed for the generator that gives out Edge Preferences, so its sequence differs from the main one. */
 const EDGE_PREFERENCE_SEED_MIX = 0x9e3779b9;
@@ -414,8 +415,6 @@ interface Attendee {
   readonly speed: number;
   /** Seconds of being blocked the Attendee will still put up with before Settling. */
   patienceLeft: number;
-  /** The row the Attendee wants to stand in, not always a whole number. */
-  readonly wantedRow: number;
   /** How much a packed Spot puts the Attendee off (see `EagernessConfiguration.crowdAversion`). */
   readonly crowdAversion: number;
   /** Whether the Attendee wants a Spot beside a side wall (see `EDGE_WEIGHT`). */
@@ -492,6 +491,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       stageDistanceCost.push(STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)));
     }
   }
+  /**
+   * The row just in front of the Stage, which every Attendee's Enjoyment is measured
+   * against for now, until Enjoyment is measured against the Front Zone.
+   */
+  const frontRow = venue.stage.row + venue.stage.rows;
   /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
   let crowd!: CrowdGrid;
 
@@ -541,7 +545,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         eagerness,
         speed: venue.attendeeSpeed * byEagerness(speed, eagerness),
         patienceLeft: byEagerness(patience, eagerness),
-        wantedRow: wantedRowFor(eagerness),
         crowdAversion: byEagerness(crowdAversion, eagerness),
         edgePreference,
         spot: null,
@@ -560,19 +563,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     let total = 0;
     for (let draw = 0; draw < draws; draw++) total += random.next();
     return total / draws;
-  }
-
-  /**
-   * The row an Attendee with this Eagerness wants to stand in: from the furthest wanted
-   * row for the least eager to the front row for the most eager, moved nearer or further
-   * at random by up to the spread and kept on the Floor.
-   */
-  function wantedRowFor(eagerness: number): number {
-    const { furthestWantedRow, wantedRowSpread } = venue.eagerness;
-    const frontRow = venue.stage.row + venue.stage.rows;
-    const spread = (random.next() * 2 - 1) * wantedRowSpread;
-    const byEagernessAlone = byEagerness({ least: furthestWantedRow, most: frontRow }, eagerness);
-    return clamp(byEagernessAlone + spread, frontRow, venue.floor.rows - 1);
   }
 
   /**
@@ -663,10 +653,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   function separateCrowd(dt: number): void {
     const springBack = 1 - Math.exp(-venue.separationRate * dt);
     pushOverlappingPairsApart(diameter, (overlap) => overlap * springBack);
-    // Only a pair closer than this is pushed by the hard rule.
-    const tooClose = closestApproach + SEPARATION_SLACK;
+    // Only a pair closer than `closestApproach` is pushed by the hard rule, out to a hair
+    // beyond it, so a pair pushed out is not caught again by the next slightest nudge.
+    const correction = (overlap: number) => (overlap > maxOverlap ? overlap - maxOverlap + SEPARATION_SLACK : 0);
     for (let pass = 0; pass < MAX_SEPARATION_PASSES; pass++) {
-      const pushed = pushOverlappingPairsApart(tooClose, (overlap) => overlap - maxOverlap + SEPARATION_SLACK);
+      const pushed = pushOverlappingPairsApart(closestApproach, correction);
       if (!pushed) return;
     }
   }
@@ -922,11 +913,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /**
    * How much counts against each Spot for an Attendee where they stand now: the lower, the
-   * more appealing. It adds up how many rows it is from the row they want, how far it is
-   * from the Stage, how packed it is (by other Attendees in it and, less, in the cells
-   * around it) weighted by how much that puts them off, a little for how far they would
-   * walk to it round the Barriers and, for an Attendee with an Edge Preference, how far it
-   * is from a side wall. What does not change from Spot to Spot is worked out once, as an
+   * more appealing. Led by how far it is from the Stage, it adds how packed it is (by
+   * other Attendees in it and, less, in the cells around it) weighted by how much that
+   * puts them off, a little for how far they would walk to it round the Barriers and, for
+   * an Attendee with an Edge Preference, how far it is from a side wall. What does not
+   * change from Spot to Spot is worked out once, as an
    * Attendee weighs every Spot each time they choose.
    */
   function spotCosts(attendee: Attendee, packing: readonly number[]): (spot: Cell) => number {
@@ -938,7 +929,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       const packed = packingAt(packing, spot) - packingShare(standing, spot);
       const walk = wayFromStanding.distanceToFront(spot);
       return (
-        Math.abs(spot.row - attendee.wantedRow) +
         stageDistanceCost[cellIndex(spot)]! +
         attendee.crowdAversion * packed +
         NEARNESS_WEIGHT * walk +
@@ -1132,7 +1122,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     const crushCells = new Set(crushes.flatMap((crush) => crush.cells.map(cellKey)));
     for (const attendee of attendees) {
       const inCrush = crushCells.has(cellKey(cellOf(attendee)));
-      attendee.enjoyment += enjoymentRate(venue.enjoyment, attendee, inCrush) * dt;
+      attendee.enjoyment += enjoymentRate(venue.enjoyment, { y: attendee.y, fullRateRow: frontRow }, inCrush) * dt;
     }
   }
 
