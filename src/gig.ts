@@ -6,6 +6,7 @@
  */
 
 import { computeFlowField, type FlowField } from "./flow-field";
+import { createRandom, type Random } from "./random";
 
 export interface Cell {
   readonly column: number;
@@ -19,11 +20,22 @@ export interface CellRegion {
   readonly rows: number;
 }
 
+/** A run of cells along one row, such as the Entrance. */
+export interface CellSpan {
+  readonly column: number;
+  readonly row: number;
+  readonly columns: number;
+}
+
 export interface VenueConfiguration {
   /** Size of the Venue's grid. The Floor is every cell that is not part of the Stage. */
   readonly floor: { readonly columns: number; readonly rows: number };
   readonly stage: CellRegion;
-  readonly entrance: Cell;
+  /**
+   * The Entrance: a run of cells along the bottom row. Each Attendee arrives at a random
+   * point along it, and no Barrier may cover any of it.
+   */
+  readonly entrance: CellSpan;
   /** The total number of Attendees who will arrive during the Gig. */
   readonly capacity: number;
   /** Seconds between one Attendee arriving and the next. */
@@ -155,7 +167,7 @@ export type PlanningResult = { readonly accepted: true } | { readonly accepted: 
 export type PlanningRefusal =
   /** Every Barrier segment in the allowance has already been placed. */
   | "no-segments-left"
-  /** The cell already holds a Barrier, or is the Entrance. */
+  /** The cell already holds a Barrier, or is part of the Entrance. */
   | "cell-occupied"
   /** The cell is not on the Floor: it is outside the Venue or part of the Stage. */
   | "out-of-bounds"
@@ -163,7 +175,7 @@ export type PlanningRefusal =
   | "no-barrier"
   /** The doors have opened, so the Barriers are locked. */
   | "not-planning"
-  /** The Barrier would leave no way from the Entrance to the front of the Floor. */
+  /** The Barrier would cut some cell of the Entrance off from the front of the Floor. */
   | "seals-entrance";
 
 export interface GigSnapshot {
@@ -257,9 +269,15 @@ const MAX_OBSTACLE_PASSES = 4;
 const OBSTACLE_TOLERANCE = 1e-9;
 
 /**
+ * How many random points along the Entrance an arriving Attendee tries before waiting
+ * outside for room.
+ */
+const ARRIVAL_ATTEMPTS = 5;
+
+/**
  * The fractional part of the golden ratio. Multiples of it spread evenly without
- * repeating, so it gives each Attendee a fixed but well-spread arrival nudge and
- * fallback push direction without any randomness.
+ * repeating, so it gives each pair of Attendees a fixed but well-spread push direction
+ * without drawing on the Gig's random choices.
  */
 const GOLDEN_RATIO_FRACTION = 0.6180339887498949;
 
@@ -286,7 +304,18 @@ interface Attendee {
   enjoyment: number;
 }
 
-export function createGig(venue: VenueConfiguration): Gig {
+/** One Attendee's walk during a step: where they started and which way they were heading. */
+interface Walk {
+  readonly attendee: Attendee;
+  readonly start: Position;
+  readonly heading: Position;
+}
+
+/**
+ * Creates a Gig in the Venue. Every random choice comes from `seed`, so the same seed
+ * and Barrier layout always play out the same way, including after a retry or reset.
+ */
+export function createGig(venue: VenueConfiguration, seed: number): Gig {
   /** Barriers keyed by `cellKey`, so each cell holds at most one. */
   const barriers = new Map<string, Cell>();
   const attendees: Attendee[] = [];
@@ -303,6 +332,8 @@ export function createGig(venue: VenueConfiguration): Gig {
   let flowField!: FlowField;
   let crushes!: Crush[];
   let nextCrushId!: number;
+  /** Supplies every random choice of the Set, restarted from the seed for each Set. */
+  let random!: Random;
 
   /** Goes to the Planning Phase with the Barriers as they are and nothing left from any earlier Set. */
   function returnToPlanning(): void {
@@ -313,6 +344,7 @@ export function createGig(venue: VenueConfiguration): Gig {
     flowField = flowFieldAround(barriers);
     crushes = [];
     nextCrushId = 0;
+    random = createRandom(seed);
   }
   returnToPlanning();
 
@@ -331,8 +363,8 @@ export function createGig(venue: VenueConfiguration): Gig {
       attendees.length < venue.capacity &&
       attendees.length * venue.arrivalInterval <= setElapsed + TIME_EPSILON
     ) {
-      const arrival = arrivalPoint(attendees.length);
-      if (attendees.some((other) => distanceBetween(other, arrival) < diameter)) return;
+      const arrival = findRoomAtEntrance();
+      if (!arrival) return;
       attendees.push({
         id: attendees.length,
         ...arrival,
@@ -345,13 +377,25 @@ export function createGig(venue: VenueConfiguration): Gig {
   }
 
   /**
-   * Where the Attendee with this id comes in: the middle of the Entrance cell, nudged
-   * sideways by a fixed per-Attendee amount so that arrivals don't line up exactly.
+   * Where the next Attendee comes in: a random point along the Entrance, trying a few
+   * more if someone is standing there. Undefined if every point tried is taken.
    */
-  function arrivalPoint(id: number): Position {
-    const fraction = (id * GOLDEN_RATIO_FRACTION) % 1;
-    const nudge = (fraction < 0.5 ? fraction : fraction - 1) * Math.max(0, 1 - diameter);
-    return { x: venue.entrance.column + 0.5 + nudge, y: venue.entrance.row + 0.5 };
+  function findRoomAtEntrance(): Position | undefined {
+    for (let attempt = 0; attempt < ARRIVAL_ATTEMPTS; attempt++) {
+      const arrival = randomPointAlongEntrance();
+      if (!attendees.some((other) => distanceBetween(other, arrival) < diameter)) return arrival;
+    }
+    return undefined;
+  }
+
+  /**
+   * A random point along the middle of the Entrance, with the whole Attendee inside it
+   * (or at its centre, if it is narrower than an Attendee).
+   */
+  function randomPointAlongEntrance(): Position {
+    const { column, row, columns } = venue.entrance;
+    const room = Math.max(0, columns - diameter);
+    return { x: column + (columns - room) / 2 + random.next() * room, y: row + 0.5 };
   }
 
   /**
@@ -359,37 +403,42 @@ export function createGig(venue: VenueConfiguration): Gig {
    * the Floor they follow the flow field around the Barriers, heading for the middle of
    * the next cell on the way. At the front they head straight for the nearest point of
    * the Stage, stopping when their edge touches it so they never step onto it. Nobody
-   * walks closer to another Attendee than the most they may be squashed. An Attendee
-   * who is blocked loses Eagerness, and Settles when it runs out.
+   * walks closer to another Attendee than the most they may be squashed. Returns where
+   * each Attendee who walked started from and which way they were heading, so that
+   * `loseEagernessWhereBlocked` can tell how far they got.
    */
-  function walkTowardsStage(dt: number): void {
+  function walkTowardsStage(dt: number): Walk[] {
+    const walks: Walk[] = [];
     for (const attendee of attendees) {
       if (attendee.settled) continue;
-      const progress = walkOneStep(attendee, dt);
-      if (progress < BLOCKED_PROGRESS * venue.attendeeSpeed * dt) {
+      const { target, atFront, heading } = headingTowardsStage(attendee);
+      walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading });
+      const distance = distanceBetween(attendee, target);
+      // Following the flow field, walk on through the next cell; at the front of the Floor,
+      // stop when touching the Stage edge.
+      const roomAhead = atFront ? distance - venue.attendeeRadius : Infinity;
+      if (roomAhead <= 0 || distance === 0) continue;
+      const travel = Math.min(venue.attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
+      attendee.x += heading.x * travel;
+      attendee.y += heading.y * travel;
+      keepOnFloor(attendee);
+    }
+    return walks;
+  }
+
+  /**
+   * An Attendee who got less than a fraction of a full step's walk towards the Stage is
+   * blocked: they lose Eagerness, and Settle when it runs out. Progress is measured once
+   * the Crowd has been pushed apart, because an Attendee who steps forward only to be
+   * pushed straight back again is as blocked as one who could not step at all.
+   */
+  function loseEagernessWhereBlocked(walks: readonly Walk[], dt: number): void {
+    for (const { attendee, start, heading } of walks) {
+      if (distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * venue.attendeeSpeed * dt) {
         attendee.eagernessLeft -= dt;
         if (attendee.eagernessLeft <= TIME_EPSILON) attendee.settled = true;
       }
     }
-  }
-
-  /** Walks one Attendee one step towards the Stage. Returns how far they got towards it. */
-  function walkOneStep(attendee: Attendee, dt: number): number {
-    const { attendeeRadius, attendeeSpeed } = venue;
-    const { target, atFront, heading } = headingTowardsStage(attendee);
-    const distance = distanceBetween(attendee, target);
-    // Following the flow field, walk on through the next cell; at the front of the Floor,
-    // stop when touching the Stage edge.
-    const roomAhead = atFront ? distance - attendeeRadius : Infinity;
-    if (roomAhead <= 0 || distance === 0) return 0;
-
-    const start = { x: attendee.x, y: attendee.y };
-    const travel = Math.min(attendeeSpeed * dt, roomAhead, roomToWalk(attendee, heading));
-    attendee.x += heading.x * travel;
-    attendee.y += heading.y * travel;
-    keepOnFloor(attendee);
-    // A Barrier can push the Attendee straight back, so measure where they actually got to.
-    return (attendee.x - start.x) * heading.x + (attendee.y - start.y) * heading.y;
   }
 
   /** How far an Attendee can walk along `heading` before coming closer than `closestApproach` to anyone. */
@@ -446,14 +495,26 @@ export function createGig(venue: VenueConfiguration): Gig {
       pushed = true;
 
       const direction = separationDirection(a, b, distance);
-      a.x -= (direction.x * push) / 2;
-      a.y -= (direction.y * push) / 2;
-      b.x += (direction.x * push) / 2;
-      b.y += (direction.y * push) / 2;
-      keepOnFloor(a);
-      keepOnFloor(b);
+      const aStart = { x: a.x, y: a.y };
+      const bStart = { x: b.x, y: b.y };
+      moveAlong(a, direction, -push / 2);
+      moveAlong(b, direction, push / 2);
+      // One of the pair may be pinned against the Stage, a Barrier or a wall and unable to
+      // take their half. The other takes whatever share they could not, so a pair held
+      // against an obstacle still comes apart instead of creeping apart pass by pass.
+      const aMoved = -distanceMovedAlong(aStart, a, direction);
+      const bMoved = distanceMovedAlong(bStart, b, direction);
+      if (aMoved < push / 2) moveAlong(b, direction, push / 2 - aMoved);
+      else if (bMoved < push / 2) moveAlong(a, direction, -(push / 2 - bMoved));
     });
     return pushed;
+  }
+
+  /** Moves an Attendee `distance` along the unit vector `direction`, keeping them on the Floor. */
+  function moveAlong(attendee: Attendee, direction: Position, distance: number): void {
+    attendee.x += direction.x * distance;
+    attendee.y += direction.y * distance;
+    keepOnFloor(attendee);
   }
 
   /**
@@ -740,6 +801,12 @@ export function createGig(venue: VenueConfiguration): Gig {
     });
   }
 
+  /** Every cell of the Entrance, left to right. */
+  function entranceCells(): Cell[] {
+    const { column, row, columns } = venue.entrance;
+    return Array.from({ length: columns }, (_, offset) => ({ column: column + offset, row }));
+  }
+
   /** Whether a cell is a whole grid cell inside the Venue and not part of the Stage. */
   function isFloorCell({ column, row }: Cell): boolean {
     const { floor, stage } = venue;
@@ -753,11 +820,16 @@ export function createGig(venue: VenueConfiguration): Gig {
     placeBarrier(cell) {
       if (phase !== "Planning") return refused("not-planning");
       if (!isFloorCell(cell)) return refused("out-of-bounds");
-      if (barriers.has(cellKey(cell)) || sameCell(cell, venue.entrance)) return refused("cell-occupied");
+      const entrance = entranceCells();
+      if (barriers.has(cellKey(cell)) || entrance.some((entranceCell) => sameCell(cell, entranceCell))) {
+        return refused("cell-occupied");
+      }
       if (barriers.size >= venue.barrierAllowance) return refused("no-segments-left");
       const barrier = { column: cell.column, row: cell.row };
-      const withBarrier = new Map(barriers).set(cellKey(barrier), barrier);
-      if (!flowFieldAround(withBarrier).reachesFront(venue.entrance)) return refused("seals-entrance");
+      const flowFieldWithBarrier = flowFieldAround(new Map(barriers).set(cellKey(barrier), barrier));
+      if (!entrance.every((entranceCell) => flowFieldWithBarrier.reachesFront(entranceCell))) {
+        return refused("seals-entrance");
+      }
       barriers.set(cellKey(barrier), barrier);
       return { accepted: true };
     },
@@ -792,8 +864,9 @@ export function createGig(venue: VenueConfiguration): Gig {
       // Only simulate the part of this step that falls inside the Set.
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
-      walkTowardsStage(simulated);
+      const walks = walkTowardsStage(simulated);
       separateCrowd(simulated);
+      loseEagernessWhereBlocked(walks, simulated);
 
       const setOver = setElapsed >= venue.setLength - TIME_EPSILON;
       if (setOver) setElapsed = venue.setLength;
@@ -913,6 +986,11 @@ function rotate(direction: Position, angle: number): Position {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   return { x: direction.x * cos - direction.y * sin, y: direction.x * sin + direction.y * cos };
+}
+
+/** How far a point got from `start` to `end` along the unit vector `direction` (negative if it went backwards). */
+function distanceMovedAlong(start: Position, end: Position, direction: Position): number {
+  return (end.x - start.x) * direction.x + (end.y - start.y) * direction.y;
 }
 
 function distanceBetween(a: Position, b: Position): number {

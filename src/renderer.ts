@@ -275,10 +275,14 @@ function drawStage(p: p5, venue: VenueConfiguration): void {
 }
 
 function drawEntrance(p: p5, venue: VenueConfiguration): void {
-  const { column, row } = venue.entrance;
+  const { column, row, columns } = venue.entrance;
   p.noStroke();
   p.fill(60, 170, 90);
-  p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+  p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, CELL_SIZE);
+  p.fill(240);
+  p.textAlign(p.CENTER, p.CENTER);
+  p.textSize(10);
+  p.text("ENTRANCE", (column + columns / 2) * CELL_SIZE, (row + 0.5) * CELL_SIZE);
 }
 
 /** Colour of an Attendee with nobody pressing on them. */

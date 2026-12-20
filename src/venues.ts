@@ -4,7 +4,7 @@ import type { VenueConfiguration } from "./gig";
 export const clubVenue: VenueConfiguration = {
   floor: { columns: 24, rows: 30 },
   stage: { column: 4, row: 0, columns: 16, rows: 3 },
-  entrance: { column: 12, row: 29 },
+  entrance: { column: 5, row: 29, columns: 14 },
   capacity: 120,
   arrivalInterval: 0.5,
   setLength: 90,

@@ -2,7 +2,10 @@ import { createGig, hasEnded } from "./gig";
 import { renderGig } from "./renderer";
 import { clubVenue } from "./venues";
 
-const gig = createGig(clubVenue);
+// A new seed for each page load: a Retry or Reset keeps it, so the player always meets
+// the same Crowd while comparing layouts.
+const seed = Math.floor(Math.random() * 2 ** 32);
+const gig = createGig(clubVenue, seed);
 
 const container = document.getElementById("game");
 const openDoorsButton = document.getElementById("open-doors");
