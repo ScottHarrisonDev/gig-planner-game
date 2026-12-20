@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createGig, type Cell, type EagernessConfiguration, type Gig, type VenueConfiguration } from "./gig";
+import { clubVenue } from "./venues";
 
 /** The seed most tests use, so every run of the suite meets the same Crowd. */
 const SEED = 1;
@@ -1378,6 +1379,60 @@ describe("determinism", () => {
     expect(first.snapshot().attendees.length).toBeGreaterThan(1);
     expect(first.snapshot().attendees.some((attendee) => attendee.compression > 0)).toBe(true);
   });
+});
+
+describe("performance", () => {
+  /** The browser steps the Gig 60 times for every second of the Set. */
+  const STEP = 1 / 60;
+  /**
+   * The most a whole Set may take to simulate, as a share of the Set's own length: a small
+   * part of the time each frame has, leaving the rest for drawing it, with room to spare
+   * on a slower or busier machine than the one this was measured on.
+   */
+  const SHARE_OF_REAL_TIME = 0.15;
+
+  it("simulates a whole Set on the club Venue with 500 Attendees in a small share of the Set's length", () => {
+    const venue: VenueConfiguration = {
+      ...clubVenue,
+      capacity: 500,
+      arrivalInterval: 0.1,
+      // Never Shut down, so the whole Set is played however packed the Crowd gets.
+      maxSeverity: Infinity,
+    };
+    const gig = createGig(venue, SEED);
+    for (const column of [6, 12, 18]) gig.placeBarrier({ column, row: 8 });
+    gig.openDoors();
+
+    const started = performance.now();
+    while (gig.snapshot().phase === "Running") gig.step(STEP);
+    const seconds = (performance.now() - started) / 1000;
+
+    expect(gig.snapshot().phase).toBe("Complete");
+    expect(gig.snapshot().attendees).toHaveLength(500);
+    expect(seconds).toBeLessThan(venue.setLength * SHARE_OF_REAL_TIME);
+  }, 120_000);
+
+  it("plays a 500-Attendee Set on the club Venue out identically after a Retry", () => {
+    const venue: VenueConfiguration = { ...clubVenue, capacity: 500, arrivalInterval: 0.1, maxSeverity: Infinity };
+    const gig = createGig(venue, SEED);
+    for (const column of [6, 12, 18]) gig.placeBarrier({ column, row: 8 });
+    /** Plays the Set through, keeping a snapshot every second of it. */
+    const play = () => {
+      gig.openDoors();
+      const snapshots = [];
+      for (let step = 1; gig.snapshot().phase === "Running"; step++) {
+        gig.step(STEP);
+        if (step % 60 === 0) snapshots.push(gig.snapshot());
+      }
+      snapshots.push(gig.snapshot());
+      return snapshots;
+    };
+
+    const first = play();
+    gig.retry();
+
+    expect(play()).toEqual(first);
+  }, 120_000);
 });
 
 /**

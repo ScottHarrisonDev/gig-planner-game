@@ -5,6 +5,7 @@
  * so the Stage sits at the top of the Venue (small y) and the Entrance at the bottom.
  */
 
+import { createCrowdGrid, type CrowdGrid } from "./crowd-grid";
 import { computeFlowField, type FlowField } from "./flow-field";
 import { enjoymentRate } from "./enjoyment";
 import { measurePush } from "./push";
@@ -465,12 +466,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   let edgePreferenceRandom!: Random;
   /**
-   * The centre of the Barrier covering each cell, keyed by `cellKey`, and the ways round
+   * The centre of the Barrier covering each cell, indexed by `cellIndex`, and the ways round
    * each end of each Barrier, keyed by its centre's `cellKey` and then side. Both are
    * worked out for the final layout when the doors open; an end against a wall or another
    * Barrier has no way round.
    */
-  let barrierAtCell!: Map<string, Cell>;
+  let barrierAtCell!: (Cell | undefined)[];
   let waysRound!: Map<string, Partial<Record<Side, WayRound>>>;
   /**
    * Every cell an Attendee could choose as a Spot: open Floor joined to the front, worked
@@ -479,6 +480,20 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   let spotCells!: Cell[];
   let waysToSpots!: Map<string, FlowField>;
+  /**
+   * How much each cell's distance from the Stage counts against it as a Spot (see
+   * `STAGE_DISTANCE_WEIGHT`), indexed by `cellIndex`. It never changes, so it is worked
+   * out once.
+   */
+  const stageDistanceCost: number[] = [];
+  for (let row = 0; row < venue.floor.rows; row++) {
+    for (let column = 0; column < venue.floor.columns; column++) {
+      const middle = cellCentre({ column, row });
+      stageDistanceCost.push(STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)));
+    }
+  }
+  /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
+  let crowd!: CrowdGrid;
 
   /** Goes to the Planning Phase with the Barriers as they are and nothing left from any earlier Set. */
   function returnToPlanning(): void {
@@ -491,10 +506,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     nextCrushId = 0;
     random = createRandom(seed);
     edgePreferenceRandom = createRandom(seed ^ EDGE_PREFERENCE_SEED_MIX);
-    barrierAtCell = new Map();
+    barrierAtCell = [];
     waysRound = new Map();
     spotCells = [];
     waysToSpots = new Map();
+    crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
   }
   returnToPlanning();
 
@@ -534,6 +550,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         enjoyment: 0,
         detour: null,
       });
+      crowd.place(attendees.length - 1, arrival);
     }
   }
 
@@ -565,7 +582,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   function findRoomAtEntrance(): Position | undefined {
     for (let attempt = 0; attempt < ARRIVAL_ATTEMPTS; attempt++) {
       const arrival = randomPointAlongEntrance();
-      if (!attendees.some((other) => distanceBetween(other, arrival) < diameter)) return arrival;
+      const taken = crowd.near(arrival, diameter).some((other) => distanceBetween(attendees[other]!, arrival) < diameter);
+      if (!taken) return arrival;
     }
     return undefined;
   }
@@ -595,7 +613,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       const { target, roomAhead, heading } = headingTowardsSpot(attendee);
       walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading });
       if (roomAhead <= 0 || distanceBetween(attendee, target) === 0) continue;
-      const travel = Math.min(attendee.speed * dt, roomAhead, roomToWalk(attendee, heading));
+      const stride = attendee.speed * dt;
+      const travel = Math.min(stride, roomAhead, roomToWalk(attendee, heading, stride));
       attendee.x += heading.x * travel;
       attendee.y += heading.y * travel;
       keepOnFloor(attendee);
@@ -621,10 +640,16 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     }
   }
 
-  /** How far an Attendee can walk along `heading` before coming closer than `closestApproach` to anyone. */
-  function roomToWalk(walker: Attendee, heading: Position): number {
+  /**
+   * How far an Attendee can walk along `heading` before coming closer than
+   * `closestApproach` to anyone, as long as that is no further than `stride`: beyond it,
+   * any distance over `stride` may be given. Only those within a stride of coming that
+   * close can stop them, so nobody further away is looked at.
+   */
+  function roomToWalk(walker: Attendee, heading: Position, stride: number): number {
     let room = Infinity;
-    for (const other of attendees) {
+    for (const index of crowd.near(walker, stride + closestApproach)) {
+      const other = attendees[index]!;
       if (other === walker) continue;
       room = Math.min(room, distanceUntilWithin(walker, heading, other, closestApproach));
     }
@@ -637,39 +662,57 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   function separateCrowd(dt: number): void {
     const springBack = 1 - Math.exp(-venue.separationRate * dt);
-    pushOverlappingPairsApart((overlap) => overlap * springBack);
+    pushOverlappingPairsApart(diameter, (overlap) => overlap * springBack);
+    // Only a pair closer than this is pushed by the hard rule.
+    const tooClose = closestApproach + SEPARATION_SLACK;
     for (let pass = 0; pass < MAX_SEPARATION_PASSES; pass++) {
-      const pushed = pushOverlappingPairsApart((overlap) => overlap - maxOverlap + SEPARATION_SLACK);
+      const pushed = pushOverlappingPairsApart(tooClose, (overlap) => overlap - maxOverlap + SEPARATION_SLACK);
       if (!pushed) return;
     }
   }
 
   /**
    * Calls `visit` for every pair of Attendees who overlap, each pair once, in a fixed
-   * order, with how far they overlap and the distance between their centres.
+   * order, with how far they overlap and the distance between their centres. Pairs whose
+   * centres are `within` or further apart may be left out. `visit` may move the pair:
+   * each pair is checked where they stand when its turn comes, in order of the first
+   * Attendee's index and then the second's.
    */
   function forEachOverlappingPair(
+    within: number,
     visit: (a: Attendee, b: Attendee, overlap: number, distance: number) => void,
   ): void {
     for (let i = 0; i < attendees.length; i++) {
       const a = attendees[i]!;
-      for (let j = i + 1; j < attendees.length; j++) {
+      // Only `a` and whoever they are visited with move during their turn, so those later
+      // in the order stay where they were: after `a` moves, looking again near where `a`
+      // now stands finds everyone still to come who overlaps them.
+      let later = crowd.near(a, within, i);
+      for (let k = 0; k < later.length; k++) {
+        const j = later[k]!;
         const b = attendees[j]!;
         const distance = distanceBetween(a, b);
         const overlap = diameter - distance;
-        if (overlap > 0) visit(a, b, overlap, distance);
+        if (overlap <= 0) continue;
+        const { x, y } = a;
+        visit(a, b, overlap, distance);
+        if (a.x !== x || a.y !== y) {
+          later = crowd.near(a, within, j);
+          k = -1;
+        }
       }
     }
   }
 
   /**
    * Moves each pair of overlapping Attendees apart along the line between them by the
-   * (positive) amount `correction` returns, keeping both on the Floor. Returns whether
+   * (positive) amount `correction` returns, keeping both on the Floor. `correction` must
+   * give nothing for a pair whose centres are `within` or further apart. Returns whether
    * anyone was moved.
    */
-  function pushOverlappingPairsApart(correction: (overlap: number) => number): boolean {
+  function pushOverlappingPairsApart(within: number, correction: (overlap: number) => number): boolean {
     let pushed = false;
-    forEachOverlappingPair((a, b, overlap, distance) => {
+    forEachOverlappingPair(within, (a, b, overlap, distance) => {
       const push = correction(overlap);
       if (push <= 0) return;
       pushed = true;
@@ -710,8 +753,10 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     for (let pass = 0; pass < MAX_OBSTACLE_PASSES; pass++) {
       let moved = false;
       for (const obstacle of obstacles) moved = stepOutOf(attendee, obstacle) || moved;
-      if (!moved) return;
+      if (!moved) break;
     }
+    // Every move ends here, so this keeps the lookup of who stands where up to date.
+    crowd.place(attendee.id, attendee);
   }
 
   /** Moves an Attendee the shortest way out of an obstacle they overlap. Returns whether they moved. */
@@ -847,9 +892,10 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (attendee.settled) continue;
       if (attendee.spot && setElapsed < attendee.nextSpotChoice - TIME_EPSILON) continue;
       attendee.nextSpotChoice = setElapsed + SPOT_RECHOOSE_INTERVAL;
-      const best = mostAppealingSpot(attendee, packing);
+      const costOf = spotCosts(attendee, packing);
+      const best = mostAppealingSpot(costOf);
       const current = attendee.spot;
-      if (!best || (current && spotCost(attendee, current, packing) - spotCost(attendee, best, packing) <= SPOT_SWITCH_MARGIN)) {
+      if (!best || (current && costOf(current) - costOf(best) <= SPOT_SWITCH_MARGIN)) {
         continue;
       }
       attendee.spot = best;
@@ -857,12 +903,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     }
   }
 
-  /** The most appealing Spot for an Attendee, picked at random from any equally appealing ones. */
-  function mostAppealingSpot(attendee: Attendee, packing: readonly number[]): Cell | undefined {
+  /** The most appealing Spot by what counts against each, picked at random from any equally appealing ones. */
+  function mostAppealingSpot(costOf: (spot: Cell) => number): Cell | undefined {
     let equallyBest: Cell[] = [];
     let bestCost = Infinity;
     for (const cell of spotCells) {
-      const cost = spotCost(attendee, cell, packing);
+      const cost = costOf(cell);
       if (cost < bestCost - EQUAL_APPEAL_TOLERANCE) {
         equallyBest = [cell];
         bestCost = cost;
@@ -875,26 +921,30 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * How much counts against a Spot for an Attendee: the lower, the more appealing. It
-   * adds up how many rows it is from the row they want, how far it is from the Stage, how
-   * packed it is (by other Attendees in it and, less, in the cells around it) weighted by
-   * how much that puts them off, a little for how far they would walk to it round the
-   * Barriers and, for an Attendee with an Edge Preference, how far it is from a side wall.
+   * How much counts against each Spot for an Attendee where they stand now: the lower, the
+   * more appealing. It adds up how many rows it is from the row they want, how far it is
+   * from the Stage, how packed it is (by other Attendees in it and, less, in the cells
+   * around it) weighted by how much that puts them off, a little for how far they would
+   * walk to it round the Barriers and, for an Attendee with an Edge Preference, how far it
+   * is from a side wall. What does not change from Spot to Spot is worked out once, as an
+   * Attendee weighs every Spot each time they choose.
    */
-  function spotCost(attendee: Attendee, spot: Cell, packing: readonly number[]): number {
-    const middle = cellCentre(spot);
+  function spotCosts(attendee: Attendee, packing: readonly number[]): (spot: Cell) => number {
     const standing = cellOf(attendee);
-    const packed = packingAt(packing, spot) - packingShare(standing, spot);
     // Steps cost the same both ways, so the way to where the Attendee stands from
     // anywhere also gives the walk from them to anywhere.
-    const walk = wayToSpot(standing).distanceToFront(spot);
-    return (
-      Math.abs(spot.row - attendee.wantedRow) +
-      STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)) +
-      attendee.crowdAversion * packed +
-      NEARNESS_WEIGHT * walk +
-      (attendee.edgePreference ? EDGE_WEIGHT * columnsFromSideWall(spot) : 0)
-    );
+    const wayFromStanding = wayToSpot(standing);
+    return (spot) => {
+      const packed = packingAt(packing, spot) - packingShare(standing, spot);
+      const walk = wayFromStanding.distanceToFront(spot);
+      return (
+        Math.abs(spot.row - attendee.wantedRow) +
+        stageDistanceCost[cellIndex(spot)]! +
+        attendee.crowdAversion * packed +
+        NEARNESS_WEIGHT * walk +
+        (attendee.edgePreference ? EDGE_WEIGHT * columnsFromSideWall(spot) : 0)
+      );
+    };
   }
 
   /** How many columns lie between a cell and the nearer side wall of the Venue: 0 beside one. */
@@ -914,7 +964,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       for (let row = standing.row - 1; row <= standing.row + 1; row++) {
         for (let column = standing.column - 1; column <= standing.column + 1; column++) {
           if (column < 0 || column >= columns || row < 0 || row >= rows) continue;
-          packing[row * columns + column]! += packingShare(standing, { column, row });
+          const cell = { column, row };
+          packing[cellIndex(cell)]! += packingShare(standing, cell);
         }
       }
     }
@@ -923,7 +974,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /** How packed a cell is, from `measurePacking`. */
   function packingAt(packing: readonly number[], cell: Cell): number {
-    return packing[cell.row * venue.floor.columns + cell.column]!;
+    return packing[cellIndex(cell)]!;
+  }
+
+  /** Where a cell of the Venue comes in a list of every cell, row by row. */
+  function cellIndex({ column, row }: Cell): number {
+    return row * venue.floor.columns + column;
   }
 
   /** How much one Attendee standing in a cell adds to how packed another cell is. */
@@ -962,16 +1018,16 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /** Whether a cell is Floor that no Barrier covers, once the doors are open. */
   function isOpenFloor(cell: Cell): boolean {
-    return isFloorCell(cell) && !barrierAtCell.has(cellKey(cell));
+    return isFloorCell(cell) && !barrierAtCell[cellIndex(cell)];
   }
 
   /** The centre of the first Barrier straight up the Venue from a cell, before the Stage, if any. */
   function barrierStraightAhead({ column, row }: Cell): Cell | undefined {
     for (let ahead = row - 1; ahead >= 0; ahead--) {
       const cell = { column, row: ahead };
-      const barrier = barrierAtCell.get(cellKey(cell));
-      if (barrier) return barrier;
       if (!isFloorCell(cell)) return undefined;
+      const barrier = barrierAtCell[cellIndex(cell)];
+      if (barrier) return barrier;
     }
     return undefined;
   }
@@ -1206,9 +1262,10 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       const centres = barrierCentres();
       obstacles = [venue.stage, ...centres.map(barrierRegionAt)];
       flowField = flowFieldAround(centres);
-      barrierAtCell = new Map(
-        centres.flatMap((centre) => barrierCellsAt(centre).map((cell) => [cellKey(cell), centre] as const)),
-      );
+      barrierAtCell = [];
+      for (const centre of centres) {
+        for (const cell of barrierCellsAt(centre)) barrierAtCell[cellIndex(cell)] = centre;
+      }
       waysRound = new Map(
         centres.map((centre) => [cellKey(centre), { left: wayRound(centre, "left"), right: wayRound(centre, "right") }]),
       );

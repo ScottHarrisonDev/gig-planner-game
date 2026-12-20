@@ -15,6 +15,7 @@
  * against a side wall, and not in a Crowd that is only walking along together.
  */
 
+import { createCrowdGrid } from "./crowd-grid";
 import type { CellRegion, Position } from "./gig";
 
 /** One Attendee, as far as push is concerned. */
@@ -98,14 +99,21 @@ export function measurePush(pushers: readonly Pusher[], surroundings: PushSurrou
 function tracePush(pushers: readonly Pusher[], { radius, obstacles }: PushSurroundings): PushFlow {
   const diameter = 2 * radius;
   const count = pushers.length;
-  const touching = pushers.map(() => [] as number[]);
-  for (let a = 0; a < count; a++) {
-    for (let b = a + 1; b < count; b++) {
-      if (distanceBetween(pushers[a]!.position, pushers[b]!.position) > diameter + CONTACT_SLACK) continue;
-      touching[a]!.push(b);
-      touching[b]!.push(a);
-    }
-  }
+  const contact = diameter + CONTACT_SLACK;
+  // A grid reaching from the top-left corner of the Venue to the furthest Attendee.
+  const crowd = createCrowdGrid(
+    Math.floor(Math.max(0, ...pushers.map(({ position }) => position.x))) + 1,
+    Math.floor(Math.max(0, ...pushers.map(({ position }) => position.y))) + 1,
+  );
+  pushers.forEach(({ position }, index) => crowd.place(index, position));
+  /** Everyone each Attendee is touching, in index order. */
+  const touching = pushers.map(({ position }, a) =>
+    crowd.near(position, contact).filter((b) => b !== a && distanceBetween(position, pushers[b]!.position) <= contact),
+  );
+  /** Every obstacle each Attendee is touching, in the order of `obstacles`: no others can take their push. */
+  const touchingObstacles = pushers.map(({ position }) =>
+    obstacles.filter((obstacle) => distanceBetween(position, nearestPointInRegion(position, obstacle)) <= radius + CONTACT_SLACK),
+  );
   // The Stage is at the top of the Venue, so the back is the bottom, with ties broken by order.
   const order = pushers.map((_, index) => index).sort((a, b) => pushers[b]!.position.y - pushers[a]!.position.y || a - b);
 
@@ -135,7 +143,7 @@ function tracePush(pushers: readonly Pusher[], { radius, obstacles }: PushSurrou
       leanedOn.push({ index: other, weight, headOn });
     }
     let absorbing = 0;
-    for (const obstacle of obstacles) {
+    for (const obstacle of touchingObstacles[index]!) {
       absorbing += squarenessAhead(position, nearestPointInRegion(position, obstacle), direction, radius);
     }
     return { leanedOn, absorbing };
