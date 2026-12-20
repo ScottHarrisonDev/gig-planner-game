@@ -40,18 +40,21 @@ All the Attendees on the Floor, taken together.
 _Avoid_: Audience, people
 
 **Settled**:
-The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, or when they have been blocked for longer than their Eagerness will put up with.
+The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, or when they have been blocked for longer than their Eagerness will put up with. An Attendee held up by someone in front who is not moving (Settled, or stuck themselves) steps round them if there is open space beside or diagonally ahead; only being boxed in with no way round counts as blocked.
 _Avoid_: Stopped, arrived, idle
 
 **Eagerness**:
-How keen one Attendee is to get close to the Stage. It varies from Attendee to Attendee: the more eager walk faster, put up with being blocked for longer, want to end up nearer the Stage and mind a packed area less. Later it will also vary by Act and be reduced by Security.
+How keen one Attendee is to get close to the Stage. It varies from Attendee to Attendee: the more eager walk faster, put up with being blocked for longer and mind a packed area less. It does not set where they want to end up: every Attendee without an Edge Preference wants to be as near the Stage as possible. Later it will also vary by Act and be reduced by Security.
 _Avoid_: Aggression
 
 **Edge Preference**:
-A trait some Attendees have of wanting to watch from beside a side wall of the Venue rather than out in the open Floor. It is independent of Eagerness.
+A trait a small share of Attendees have (about 1 in 20) of wanting to watch from beside a side wall of the Venue, within the Front Zone, rather than pressing in at the front. They want the spot by a wall nearest the Stage and slide back along the wall as it fills, but never behind the Front Zone. It is independent of Eagerness.
+
+**Front Zone**:
+The part of the Floor nearest the Stage: its front 30% of rows. It is where every Attendee wants to be.
 
 **Spot**:
-The place on the Floor an Attendee is currently heading for: the most appealing open space they can reach, given how near the Stage it is, how packed it is, their Eagerness and their Edge Preference. They choose it again when it stops being a good choice.
+The place on the Floor an Attendee is currently heading for: the most appealing open space they can reach, given how near the Stage it is, how packed it is, how much their Eagerness minds a packed area, and their Edge Preference. They choose it again when it stops being a good choice.
 _Avoid_: Target, destination
 
 **Dancing**:
@@ -61,7 +64,7 @@ _Avoid_: Jiggle
 ### Safety and scoring
 
 **Capacity**:
-The total number of Attendees who will arrive during a Gig.
+The total number of Attendees who will arrive during a Gig. They arrive in a rush when the Entrance opens, thinning out until the last is in, well before the end of the Set.
 
 **Set**:
 The fixed length of time the Act performs. It starts when the Entrance opens, and reaching its end without a Shutdown completes the Gig.
@@ -85,7 +88,7 @@ The Gig being closed early because a Crush reached maximum Severity; this is how
 _Avoid_: Game over, failure
 
 **Enjoyment**:
-What each Attendee builds up for every moment of the Set: the most while they are as near the Stage as their Eagerness wants, less the further behind that they are, and less while they are caught in a Crush.
+What each Attendee builds up for every moment of the Set: the most while they are in the Front Zone (for an Attendee with an Edge Preference, beside a side wall within it), less the further behind it they are, and less while they are caught in a Crush.
 
 **Score**:
 The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for the final Severity of each Crush.
