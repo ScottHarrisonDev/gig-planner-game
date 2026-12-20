@@ -76,6 +76,11 @@ export interface VenueConfiguration {
    */
   readonly edgePreferenceShare: number;
   /**
+   * How many columns in from each side wall an Attendee with an Edge Preference will
+   * stand: their Spot is always within this band, and inside the Front Zone.
+   */
+  readonly edgeBandColumns: number;
+  /**
    * How many rows deep the Front Zone is: the part of the Floor nearest the Stage, counted
    * from the top of the Venue, so it takes in the Floor beside the Stage too. It is where
    * every Attendee wants to be.
@@ -320,13 +325,6 @@ const STAGE_DISTANCE_WEIGHT = 1;
  */
 const NEARNESS_WEIGHT = 0.1;
 
-/**
- * How much each column between a Spot and the nearer side wall counts against it for an
- * Attendee with an Edge Preference. More than a cell's distance from the Stage counts, so
- * they keep to the wall rather than drift in towards the Stage.
- */
-const EDGE_WEIGHT = 2;
-
 /** Mixed into the seed for the generator that gives out Edge Preferences, so its sequence differs from the main one. */
 const EDGE_PREFERENCE_SEED_MIX = 0x9e3779b9;
 
@@ -417,7 +415,7 @@ interface Attendee {
   patienceLeft: number;
   /** How much a packed Spot puts the Attendee off (see `EagernessConfiguration.crowdAversion`). */
   readonly crowdAversion: number;
-  /** Whether the Attendee wants a Spot beside a side wall (see `EDGE_WEIGHT`). */
+  /** Whether the Attendee wants a Spot beside a side wall, within the Front Zone (see `edgeSpotCells`). */
   readonly edgePreference: boolean;
   /** The Spot the Attendee is heading for, or Settled in; null until they first choose one. */
   spot: Cell | null;
@@ -478,6 +476,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * Attendee stood while choosing one) is kept, keyed by its `cellKey`, for the rest of the Set.
    */
   let spotCells!: Cell[];
+  /**
+   * The only cells an Attendee with an Edge Preference could choose as a Spot: those of
+   * `spotCells` within `edgeBandColumns` of a side wall and inside the Front Zone. If
+   * Barriers leave none of those open, it is every cell of `spotCells`, so that they still
+   * have somewhere to head for.
+   */
+  let edgeSpotCells!: Cell[];
   let waysToSpots!: Map<string, FlowField>;
   /**
    * How much each cell's distance from the Stage counts against it as a Spot (see
@@ -513,6 +518,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     barrierAtCell = [];
     waysRound = new Map();
     spotCells = [];
+    edgeSpotCells = [];
     waysToSpots = new Map();
     crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
   }
@@ -884,7 +890,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (attendee.spot && setElapsed < attendee.nextSpotChoice - TIME_EPSILON) continue;
       attendee.nextSpotChoice = setElapsed + SPOT_RECHOOSE_INTERVAL;
       const costOf = spotCosts(attendee, packing);
-      const best = mostAppealingSpot(costOf);
+      const best = mostAppealingSpot(attendee.edgePreference ? edgeSpotCells : spotCells, costOf);
       const current = attendee.spot;
       if (!best || (current && costOf(current) - costOf(best) <= SPOT_SWITCH_MARGIN)) {
         continue;
@@ -894,11 +900,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     }
   }
 
-  /** The most appealing Spot by what counts against each, picked at random from any equally appealing ones. */
-  function mostAppealingSpot(costOf: (spot: Cell) => number): Cell | undefined {
+  /** The most appealing of some Spots by what counts against each, picked at random from any equally appealing ones. */
+  function mostAppealingSpot(candidates: readonly Cell[], costOf: (spot: Cell) => number): Cell | undefined {
     let equallyBest: Cell[] = [];
     let bestCost = Infinity;
-    for (const cell of spotCells) {
+    for (const cell of candidates) {
       const cost = costOf(cell);
       if (cost < bestCost - EQUAL_APPEAL_TOLERANCE) {
         equallyBest = [cell];
@@ -915,10 +921,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * How much counts against each Spot for an Attendee where they stand now: the lower, the
    * more appealing. Led by how far it is from the Stage, it adds how packed it is (by
    * other Attendees in it and, less, in the cells around it) weighted by how much that
-   * puts them off, a little for how far they would walk to it round the Barriers and, for
-   * an Attendee with an Edge Preference, how far it is from a side wall. What does not
-   * change from Spot to Spot is worked out once, as an
-   * Attendee weighs every Spot each time they choose.
+   * puts them off and a little for how far they would walk to it round the Barriers. An
+   * Attendee with an Edge Preference weighs Spots the same way, but only those within
+   * `edgeBandColumns` of a side wall and inside the Front Zone (see `edgeSpotCells`), so
+   * they take the wall Spot nearest the Stage and drop back along the wall as its front fills. What does not change from Spot to Spot is
+   * worked out once, as an Attendee weighs every Spot each time they choose.
    */
   function spotCosts(attendee: Attendee, packing: readonly number[]): (spot: Cell) => number {
     const standing = cellOf(attendee);
@@ -931,8 +938,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       return (
         stageDistanceCost[cellIndex(spot)]! +
         attendee.crowdAversion * packed +
-        NEARNESS_WEIGHT * walk +
-        (attendee.edgePreference ? EDGE_WEIGHT * columnsFromSideWall(spot) : 0)
+        NEARNESS_WEIGHT * walk
       );
     };
   }
@@ -1266,6 +1272,10 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
           if (isOpenFloor(cell) && flowField.reachesFront(cell)) spotCells.push(cell);
         }
       }
+      edgeSpotCells = spotCells.filter(
+        (cell) => columnsFromSideWall(cell) < venue.edgeBandColumns && cell.row < venue.frontZoneRows,
+      );
+      if (edgeSpotCells.length === 0) edgeSpotCells = spotCells;
       admitArrivals();
     },
 

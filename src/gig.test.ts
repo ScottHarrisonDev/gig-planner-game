@@ -22,6 +22,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     barrierAllowance: 3,
     eagerness: eagerness(),
     edgePreferenceShare: 0,
+    edgeBandColumns: 2,
     frontZoneRows: 3,
     densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
     maxSeverity: 10,
@@ -1030,19 +1031,108 @@ describe("Edge Preference", () => {
     expect(Math.abs(averageEagerness(preferring) - averageEagerness(notPreferring))).toBeLessThan(0.1);
   });
 
-  it("Settles Attendees with an Edge Preference beside a side wall, and the rest out in the open Floor", () => {
-    const venue = edgeVenue(0.5, { capacity: 16 });
+  it("gives about 1 in 20 Attendees an Edge Preference at the club Venue's share", () => {
+    expect(clubVenue.edgePreferenceShare).toBe(0.05);
+    // Several seeds' Crowds together, so one Crowd's luck of the draw cannot decide it.
+    const venue = edgeVenue(clubVenue.edgePreferenceShare, { capacity: 100, arrivalInterval: 0.1, setLength: 12 });
+    const attendees = [1, 2, 3, 4, 5].flatMap((seed) => settledCrowd(venue, seed));
+    const share = attendees.filter((attendee) => attendee.edgePreference).length / attendees.length;
+
+    expect(share).toBeGreaterThan(0.025);
+    expect(share).toBeLessThan(0.075);
+  });
+
+  /** How many columns lie between a cell and the nearer side wall of a Venue: 0 beside one. */
+  function columnsFromSideWall(venue: VenueConfiguration, { column }: Cell): number {
+    return Math.min(column, venue.floor.columns - 1 - column);
+  }
+
+  /** The cell an Attendee's centre stands in. */
+  function cellAt(position: { x: number; y: number }): Cell {
+    return { column: Math.floor(position.x), row: Math.floor(position.y) };
+  }
+
+  /** An Edge Preference Venue whose Front Zone takes in the four rows of Floor in front of its two-row Stage. */
+  function frontZoneVenue(edgePreferenceShare: number, overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+    return edgeVenue(edgePreferenceShare, { frontZoneRows: 6, edgeBandColumns: 2, ...overrides });
+  }
+
+  /**
+   * Whether an Attendee stands within a Venue's wall band and inside its Front Zone,
+   * allowing for their body being jostled up to its radius past the edge of their Spot.
+   */
+  function standsInBandInFrontZone(venue: VenueConfiguration, { position }: { position: { x: number; y: number } }): boolean {
+    const fromSideWall = Math.min(position.x, venue.floor.columns - position.x);
+    return (
+      fromSideWall < venue.edgeBandColumns + venue.attendeeRadius && position.y < venue.frontZoneRows + venue.attendeeRadius
+    );
+  }
+
+  it("Settles Attendees with an Edge Preference within the band beside a side wall and inside the Front Zone", () => {
+    const venue = frontZoneVenue(0.5, { capacity: 16 });
     const attendees = settledCrowd(venue);
 
     expect(attendees).toHaveLength(16);
     expect(attendees.every((attendee) => attendee.settled)).toBe(true);
-    const fromSideWall = (attendee: (typeof attendees)[number]) => Math.min(attendee.position.x, venue.floor.columns - attendee.position.x);
     const preferring = attendees.filter((attendee) => attendee.edgePreference);
     const notPreferring = attendees.filter((attendee) => !attendee.edgePreference);
     expect(preferring.length).toBeGreaterThan(0);
     expect(notPreferring.length).toBeGreaterThan(0);
-    for (const attendee of preferring) expect(fromSideWall(attendee)).toBeLessThan(2);
+    for (const attendee of preferring) {
+      expect(columnsFromSideWall(venue, attendee.spot!)).toBeLessThan(venue.edgeBandColumns);
+      expect(attendee.spot!.row).toBeLessThan(venue.frontZoneRows);
+      expect(standsInBandInFrontZone(venue, attendee)).toBe(true);
+    }
+    const fromSideWall = (attendee: (typeof attendees)[number]) => columnsFromSideWall(venue, cellAt(attendee.position));
     expect(notPreferring.filter((attendee) => fromSideWall(attendee) < 2).length).toBeLessThan(notPreferring.length / 2);
+  });
+
+  it("takes a Spot further back along the wall once the front of the band is packed, still inside the Front Zone", () => {
+    // Everyone prefers the one column beside each wall and minds a packed Spot a lot,
+    // arriving one by one, so the first take the front of the band and those after them
+    // have to drop back along the wall.
+    const venue = frontZoneVenue(1, {
+      capacity: 6,
+      arrivalInterval: 3,
+      edgeBandColumns: 1,
+      eagerness: eagerness({ patience: patience(5), crowdAversion: { least: 5, most: 5 } }),
+    });
+    const attendees = settledCrowd(venue);
+
+    expect(attendees).toHaveLength(6);
+    const frontOfBand = venue.stage.row + venue.stage.rows;
+    expect(attendees[0]!.spot!.row).toBe(frontOfBand);
+    expect(attendees[attendees.length - 1]!.spot!.row).toBeGreaterThan(frontOfBand);
+    for (const attendee of attendees) {
+      expect(attendee.settled).toBe(true);
+      expect(columnsFromSideWall(venue, attendee.spot!)).toBe(0);
+      expect(attendee.spot!.row).toBeLessThan(venue.frontZoneRows);
+      expect(standsInBandInFrontZone(venue, attendee)).toBe(true);
+    }
+  });
+
+  it("never lets an Attendee with an Edge Preference choose a Spot outside the wall band or behind the Front Zone", () => {
+    // More Attendees who prefer an edge than the band has room for, who mind a packed Spot
+    // so much that, left to it, they would rather stand in the open further back.
+    const venue = frontZoneVenue(1, {
+      capacity: 40,
+      arrivalInterval: 0.3,
+      setLength: 30,
+      eagerness: eagerness({ patience: patience(3), crowdAversion: { least: 4, most: 4 } }),
+    });
+    const gig = createGig(venue, SEED);
+    gig.openDoors();
+    let spotsChosen = 0;
+
+    runWhileRunning(gig, () => {
+      for (const { spot } of gig.snapshot().attendees) {
+        if (!spot) continue;
+        spotsChosen++;
+        expect(columnsFromSideWall(venue, spot)).toBeLessThan(venue.edgeBandColumns);
+        expect(spot.row).toBeLessThan(venue.frontZoneRows);
+      }
+    });
+    expect(spotsChosen).toBeGreaterThan(0);
   });
 
   it("gives the same Attendees an Edge Preference, and plays out the same way, every time for a seed", () => {
