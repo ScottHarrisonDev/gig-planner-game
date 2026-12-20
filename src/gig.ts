@@ -291,6 +291,28 @@ const ARRIVAL_ATTEMPTS = 5;
  */
 const GOLDEN_RATIO_FRACTION = 0.6180339887498949;
 
+/**
+ * How much longer (in cells) one way round a Barrier may be than the other and still
+ * count as about equal, so that an Attendee picks between them at random.
+ */
+const EQUAL_ROUTES_TOLERANCE = 1;
+
+/** Which way round a Barrier an Attendee goes. */
+type Side = "left" | "right";
+
+/** The way an Attendee has chosen round a Barrier straight ahead of them. */
+interface Detour {
+  /** The centre cell of the Barrier. */
+  readonly barrier: Cell;
+  readonly side: Side;
+}
+
+/** The way round one end of a Barrier: the cell beside that end, and the way there from anywhere. */
+interface WayRound {
+  readonly beside: Cell;
+  readonly field: FlowField;
+}
+
 interface Crush {
   readonly id: number;
   /** The cells over the threshold that make up the Crush now: empty while it has died down. */
@@ -312,6 +334,8 @@ interface Attendee {
   eagernessLeft: number;
   settled: boolean;
   enjoyment: number;
+  /** The side chosen round the Barrier straight ahead, kept until the Attendee is past it. */
+  detour: Detour | null;
 }
 
 /** One Attendee's walk during a step: where they started and which way they were heading. */
@@ -344,6 +368,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   let nextCrushId!: number;
   /** Supplies every random choice of the Set, restarted from the seed for each Set. */
   let random!: Random;
+  /**
+   * The centre of the Barrier covering each cell, keyed by `cellKey`, and the ways round
+   * each end of each Barrier, keyed by its centre's `cellKey` and then side. Both are
+   * worked out for the final layout when the doors open; an end against a wall or another
+   * Barrier has no way round.
+   */
+  let barrierAtCell!: Map<string, Cell>;
+  let waysRound!: Map<string, Partial<Record<Side, WayRound>>>;
 
   /** Goes to the Planning Phase with the Barriers as they are and nothing left from any earlier Set. */
   function returnToPlanning(): void {
@@ -355,6 +387,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     crushes = [];
     nextCrushId = 0;
     random = createRandom(seed);
+    barrierAtCell = new Map();
+    waysRound = new Map();
   }
   returnToPlanning();
 
@@ -382,6 +416,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         eagernessLeft: venue.eagerness,
         settled: false,
         enjoyment: 0,
+        detour: null,
       });
     }
   }
@@ -652,13 +687,99 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * the unit direction there (straight up the Venue if they are already on the spot).
    */
   function headingTowardsStage(attendee: Attendee): { target: Position; atFront: boolean; heading: Position } {
-    const next = flowField.nextCell(cellOf(attendee));
+    const next = nextCellTowardsStage(attendee);
     const target = next ? { x: next.column + 0.5, y: next.row + 0.5 } : nearestPointInRegion(attendee, venue.stage);
     const distance = distanceBetween(attendee, target);
     const heading = distance > 0
       ? { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance }
       : { x: 0, y: -1 };
     return { target, atFront: !next, heading };
+  }
+
+  /**
+   * The cell an Attendee steps into next on their way to the front of the Floor: towards
+   * the end of a Barrier they are going round until they are beside it, otherwise along
+   * the flow field. Undefined at the front.
+   */
+  function nextCellTowardsStage(attendee: Attendee): Cell | undefined {
+    const cell = cellOf(attendee);
+    const way = attendee.detour && wayRoundFor(attendee.detour);
+    return way?.field.nextCell(cell) ?? flowField.nextCell(cell);
+  }
+
+  /**
+   * Settles which way round a Barrier each walking Attendee goes. An Attendee past the
+   * Barrier they were going round forgets it. One with no side chosen whose way straight
+   * towards the Stage runs into a Barrier, with the ways round each end about as long as
+   * each other from where they would run into it, picks one at random and keeps to it
+   * until past that Barrier. When one way is clearly shorter they choose nothing, as the
+   * flow field already takes it.
+   */
+  function chooseWaysRoundBarriers(): void {
+    for (const attendee of attendees) {
+      if (attendee.settled) continue;
+      const cell = cellOf(attendee);
+      if (attendee.detour && cell.row < attendee.detour.barrier.row) attendee.detour = null;
+      if (attendee.detour) continue;
+
+      const barrier = barrierStraightAhead(cell);
+      if (!barrier) continue;
+      // Measured from the cell just in front of the Barrier: from further back, diagonal
+      // steps would hide most of the difference between the two ways round.
+      const inFront = { column: cell.column, row: barrier.row + 1 };
+      const left = lengthOfWayRound(inFront, { barrier, side: "left" });
+      const right = lengthOfWayRound(inFront, { barrier, side: "right" });
+      if (left === Infinity || right === Infinity || Math.abs(left - right) > EQUAL_ROUTES_TOLERANCE) continue;
+      attendee.detour = { barrier, side: random.next() < 0.5 ? "left" : "right" };
+    }
+  }
+
+  /** Whether a cell is Floor that no Barrier covers, once the doors are open. */
+  function isOpenFloor(cell: Cell): boolean {
+    return isFloorCell(cell) && !barrierAtCell.has(cellKey(cell));
+  }
+
+  /** The centre of the first Barrier straight up the Venue from a cell, before the Stage, if any. */
+  function barrierStraightAhead({ column, row }: Cell): Cell | undefined {
+    for (let ahead = row - 1; ahead >= 0; ahead--) {
+      const cell = { column, row: ahead };
+      const barrier = barrierAtCell.get(cellKey(cell));
+      if (barrier) return barrier;
+      if (!isFloorCell(cell)) return undefined;
+    }
+    return undefined;
+  }
+
+  /** The way round one end of a Barrier, worked out when the doors opened, if there is one. */
+  function wayRoundFor({ barrier, side }: Detour): WayRound | undefined {
+    return waysRound.get(cellKey(barrier))?.[side];
+  }
+
+  /** How far it is from a cell to the front of the Floor going round one end of a Barrier. */
+  function lengthOfWayRound(cell: Cell, detour: Detour): number {
+    const way = wayRoundFor(detour);
+    if (!way) return Infinity;
+    return way.field.distanceToFront(cell) + flowField.distanceToFront(way.beside);
+  }
+
+  /**
+   * The way round one end of a Barrier: the Floor cell beside that end and a flow field
+   * leading there. None if that cell is off the Floor, holds a Barrier, or is cut off.
+   */
+  function wayRound(barrier: Cell, side: Side): WayRound | undefined {
+    const cells = barrierCellsAt(barrier);
+    const end = side === "left" ? cells[0]! : cells[cells.length - 1]!;
+    const beside = { column: end.column + (side === "left" ? -1 : 1), row: end.row };
+    if (!isOpenFloor(beside) || !flowField.reachesFront(beside)) {
+      return undefined;
+    }
+    const field = computeFlowField({
+      columns: venue.floor.columns,
+      rows: venue.floor.rows,
+      isWalkable: isOpenFloor,
+      isFront: (cell) => sameCell(cell, beside),
+    });
+    return { beside, field };
   }
 
   /**
@@ -869,8 +990,15 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     openDoors() {
       if (phase !== "Planning") return;
       phase = "Running";
-      obstacles = [venue.stage, ...barrierCentres().map(barrierRegionAt)];
-      flowField = flowFieldAround(barriers.values());
+      const centres = barrierCentres();
+      obstacles = [venue.stage, ...centres.map(barrierRegionAt)];
+      flowField = flowFieldAround(centres);
+      barrierAtCell = new Map(
+        centres.flatMap((centre) => barrierCellsAt(centre).map((cell) => [cellKey(cell), centre] as const)),
+      );
+      waysRound = new Map(
+        centres.map((centre) => [cellKey(centre), { left: wayRound(centre, "left"), right: wayRound(centre, "right") }]),
+      );
       admitArrivals();
     },
 
@@ -890,6 +1018,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       // Only simulate the part of this step that falls inside the Set.
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
+      chooseWaysRoundBarriers();
       const walks = walkTowardsStage(simulated);
       separateCrowd(simulated);
       loseEagernessWhereBlocked(walks, simulated);

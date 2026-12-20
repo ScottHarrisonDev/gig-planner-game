@@ -556,6 +556,77 @@ describe("Eagerness and Settling", () => {
   });
 });
 
+describe("going round a Barrier", () => {
+  /**
+   * An 11-column Venue, symmetrical about the middle of column 5, with the Entrance there
+   * and the Stage across the top. Attendees arrive one at a time, so each meets a Barrier alone.
+   */
+  function symmetricalVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 11, rows: 12 },
+      stage: { column: 0, row: 0, columns: 11, rows: 2 },
+      entrance: { column: 5, row: 11, columns: 1 },
+      capacity: 30,
+      arrivalInterval: 1,
+      setLength: 40,
+      ...overrides,
+    });
+  }
+
+  /**
+   * Runs a Gig with one Barrier centred on column `centre` of row 6 and reports which way
+   * round it each Attendee went, by which side of it they were on as they came level with
+   * its top. Also checks nobody, once clear of the Barrier's middle on one side while
+   * below its top, is ever seen clear of it on the other side before getting past it.
+   */
+  function sidesTaken(venue: VenueConfiguration, centre: number, seed = SEED): ("left" | "right")[] {
+    const gig = createGig(venue, seed);
+    expect(gig.placeBarrier({ column: centre, row: 6 })).toEqual({ accepted: true });
+    gig.openDoors();
+    const middle = centre + 0.5;
+    const sides = new Map<number, "left" | "right">();
+    const committed = new Map<number, "left" | "right">();
+    runWhileRunning(gig, () => {
+      for (const { id, position } of gig.snapshot().attendees) {
+        if (sides.has(id)) continue;
+        const side = position.x < middle ? "left" : "right";
+        if (position.y < 6) {
+          sides.set(id, side);
+        } else if (position.y < 8 && Math.abs(position.x - middle) > 1) {
+          const before = committed.get(id);
+          if (before) expect(side).toBe(before); // never switches sides on the way round
+          committed.set(id, side);
+        }
+      }
+    });
+    return [...sides.entries()].sort(([a], [b]) => a - b).map(([, side]) => side);
+  }
+
+  it("sends Attendees both ways round a centred Barrier in roughly equal numbers", () => {
+    const sides = sidesTaken(symmetricalVenue(), 5);
+
+    expect(sides).toHaveLength(30);
+    const left = sides.filter((side) => side === "left").length;
+    expect(left).toBeGreaterThanOrEqual(9);
+    expect(left).toBeLessThanOrEqual(21);
+  });
+
+  it("sends everyone round the clearly shorter side of an off-centre Barrier", () => {
+    // The Barrier covers columns 3 to 5: right of the Entrance is one cell to step round, left is three.
+    const sides = sidesTaken(symmetricalVenue(), 4);
+
+    expect(sides).toHaveLength(30);
+    expect(sides.every((side) => side === "right")).toBe(true);
+  });
+
+  it("chooses the same sides for the same seed, and other sides for another seed", () => {
+    const venue = symmetricalVenue();
+
+    expect(sidesTaken(venue, 5)).toEqual(sidesTaken(venue, 5));
+    expect(sidesTaken(venue, 5, SEED + 1)).not.toEqual(sidesTaken(venue, 5));
+  });
+});
+
 /** A narrow, deep Venue that a pushing Crowd fills many rows deep in front of the Stage. */
 function deepCrowdVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
   return smallVenue({
