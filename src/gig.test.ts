@@ -23,7 +23,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     edgePreferenceShare: 0,
     densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
     maxSeverity: 10,
-    enjoyment: { atStage: 1, atBack: 1, fadeDistance: 10, inCrushFraction: 1 },
+    enjoyment: { fullRate: 1, fadeRows: 10, furthestBehindFraction: 1, inCrushFraction: 1 },
     penaltyPerSeverity: 1,
     ...overrides,
   };
@@ -1214,34 +1214,79 @@ describe("Crush, Severity and Shutdown", () => {
 });
 
 describe("Enjoyment and Score", () => {
-  it("earns an Attendee Enjoyment faster the closer they are to the Stage", () => {
+  it("earns an Attendee less Enjoyment while behind the depth they want, and the full rate once there", () => {
     const gig = createGig(
-      smallVenue({ capacity: 1, enjoyment: { atStage: 10, atBack: 1, fadeDistance: 20, inCrushFraction: 0.5 } }), SEED
+      smallVenue({
+        capacity: 1,
+        eagerness: eagerness({ furthestWantedRow: 7 }),
+        enjoyment: { fullRate: 10, fadeRows: 4, furthestBehindFraction: 0.2, inCrushFraction: 0.5 },
+      }),
+      SEED,
     );
     gig.openDoors();
 
-    // A lone Attendee walks from the Entrance up to the Stage edge, where they stay. The
-    // Stage spans the top of the Venue, so the lower their y the closer they are to it.
+    // A lone Attendee comes in at the back row and walks up to a Spot at the depth they
+    // want, nearer the Stage, where they stay.
     let earnedBefore = 0;
-    let rateBefore = 0;
-    let distanceBefore = Infinity;
-    for (let i = 0; i < 60; i++) {
+    const rates: number[] = [];
+    for (let i = 0; i < 80; i++) {
       gig.step(0.1);
       const [attendee] = gig.snapshot().attendees;
-      const rate = (attendee!.enjoyment - earnedBefore) / 0.1;
-      const distance = attendee!.position.y;
-      if (distance < distanceBefore - 1e-6) expect(rate).toBeGreaterThan(rateBefore);
-      else expect(rate).toBeCloseTo(rateBefore);
-      earnedBefore = attendee!.enjoyment;
-      rateBefore = rate;
-      distanceBefore = distance;
+      if (!attendee) continue;
+      const rate = (attendee.enjoyment - earnedBefore) / 0.1;
+      earnedBefore = attendee.enjoyment;
+      rates.push(rate);
+      expect(rate).toBeLessThanOrEqual(10 + 1e-9);
     }
-    expect(rateBefore).toBeCloseTo(10); // up against the Stage
+    const [attendee] = gig.snapshot().attendees;
+    expect(attendee!.settled).toBe(true);
+    expect(rates[0]).toBeLessThan(10); // at the back, behind the depth they want
+    expect(rates.at(-1)).toBeCloseTo(10); // at their Spot
+  });
+
+  it("earns an Attendee stuck well behind the depth they want less than one at theirs, even nearer the Stage", () => {
+    const enjoyment = { fullRate: 10, fadeRows: 4, furthestBehindFraction: 0.2, inCrushFraction: 1 };
+    /** Each Attendee's Enjoyment per second over the next tenth of a second. */
+    function rates(gig: Gig): Map<number, number> {
+      const before = new Map(gig.snapshot().attendees.map(({ id, enjoyment }) => [id, enjoyment]));
+      gig.step(0.1);
+      return new Map(gig.snapshot().attendees.map(({ id, enjoyment }) => [id, (enjoyment - before.get(id)!) / 0.1]));
+    }
+
+    // Everyone wants the front row, but it fills up, so those who come later Settle where
+    // they are blocked, behind it.
+    const packed = createGig(
+      smallVenue({ capacity: 40, arrivalInterval: 0.2, eagerness: eagerness({ patience: patience(1) }), enjoyment }),
+      SEED,
+    );
+    packed.openDoors();
+    stepTimes(packed, 400);
+    const packedRates = rates(packed);
+    const stuck = packed
+      .snapshot()
+      .attendees.filter(({ settled, position }) => settled && position.y > 5 && position.y < 7);
+    expect(stuck.length).toBeGreaterThan(0);
+
+    // A lone Attendee who wants to stand far back gets there.
+    const alone = createGig(
+      smallVenue({ capacity: 1, eagerness: eagerness({ furthestWantedRow: 10, speed: { least: 1, most: 1 } }), enjoyment }),
+      SEED,
+    );
+    alone.openDoors();
+    stepTimes(alone, 100);
+    const [atTheirs] = alone.snapshot().attendees;
+    const aloneRate = rates(alone).get(atTheirs!.id)!;
+    expect(aloneRate).toBeCloseTo(10);
+
+    for (const attendee of stuck) {
+      expect(attendee.position.y).toBeLessThan(atTheirs!.position.y); // nearer the Stage
+      expect(packedRates.get(attendee.id)!).toBeLessThan(aloneRate);
+    }
   });
 
   it("earns an Attendee in a Crush less Enjoyment than one at the same spot outside a Crush", () => {
     // With the same Enjoyment everywhere on the Floor, only being in a Crush makes a difference.
-    const venue = wideVenue({ maxSeverity: 1000, enjoyment: { atStage: 2, atBack: 2, fadeDistance: 10, inCrushFraction: 0.25 } });
+    const venue = wideVenue({ maxSeverity: 1000, enjoyment: { fullRate: 2, fadeRows: 10, furthestBehindFraction: 1, inCrushFraction: 0.25 } });
     const gig = createGig(venue, SEED);
     gig.openDoors();
 

@@ -6,6 +6,7 @@
  */
 
 import { computeFlowField, type FlowField } from "./flow-field";
+import { enjoymentRate } from "./enjoyment";
 import { measurePush } from "./push";
 import { createRandom, type Random } from "./random";
 
@@ -121,14 +122,16 @@ export interface EagernessRange {
 }
 
 /**
- * The Enjoyment an Attendee earns per second of the Set: `atStage` right up against the
- * Stage, fading in a straight line to `atBack` at `fadeDistance` cells from it and
- * beyond. While they stand in a Crush they earn only the `inCrushFraction` of that.
+ * The Enjoyment an Attendee earns per second of the Set. They earn the `fullRate` while
+ * they stand in or ahead of the row nearest the depth their Eagerness wants. Behind it the
+ * rate fades in a straight line, down to the `furthestBehindFraction` of the full rate
+ * once their centre is `fadeRows` cells behind the back of that row. While they stand in a
+ * Crush they earn only the `inCrushFraction` of that.
  */
 export interface EnjoymentCurve {
-  readonly atStage: number;
-  readonly atBack: number;
-  readonly fadeDistance: number;
+  readonly fullRate: number;
+  readonly fadeRows: number;
+  readonly furthestBehindFraction: number;
   readonly inCrushFraction: number;
 }
 
@@ -1066,17 +1069,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /**
    * Gives every Attendee the Enjoyment they earn for `dt` seconds of the Set where they
-   * stand now: more the closer their edge is to the Stage, and only a fraction of that
-   * if they are standing in a Crush.
+   * stand now: the full rate at or ahead of the depth they want, less the further behind
+   * it they are, and only a fraction of that if they are standing in a Crush.
    */
   function earnEnjoyment(dt: number): void {
-    const { atStage, atBack, fadeDistance, inCrushFraction } = venue.enjoyment;
     const crushCells = new Set(crushes.flatMap((crush) => crush.cells.map(cellKey)));
     for (const attendee of attendees) {
-      const distance = Math.max(0, distanceBetween(attendee, nearestPointInRegion(attendee, venue.stage)) - venue.attendeeRadius);
-      const faded = fadeDistance > 0 ? Math.min(1, distance / fadeDistance) : 1;
-      const rate = atStage + (atBack - atStage) * faded;
-      attendee.enjoyment += rate * dt * (crushCells.has(cellKey(cellOf(attendee))) ? inCrushFraction : 1);
+      const inCrush = crushCells.has(cellKey(cellOf(attendee)));
+      attendee.enjoyment += enjoymentRate(venue.enjoyment, attendee, inCrush) * dt;
     }
   }
 
