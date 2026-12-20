@@ -68,6 +68,11 @@ export interface VenueConfiguration {
   /** How Eagerness is spread across the Crowd and what it does to each Attendee. */
   readonly eagerness: EagernessConfiguration;
   /**
+   * The share of Attendees, from 0 to 1, who have an Edge Preference: each arriving
+   * Attendee has one with this chance, whatever their Eagerness.
+   */
+  readonly edgePreferenceShare: number;
+  /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
    */
@@ -145,6 +150,8 @@ export interface AttendeeSnapshot {
   readonly compression: number;
   /** How keen the Attendee is to get close to the Stage, from 0 (the least eager) to 1 (the most). */
   readonly eagerness: number;
+  /** Whether the Attendee wants to watch from beside a side wall of the Venue rather than out in the open Floor. */
+  readonly edgePreference: boolean;
   /** The cell of the Spot the Attendee is heading for, or Settled in; null until they first choose one. */
   readonly spot: Cell | null;
   /** Whether the Attendee has stopped trying to advance and is watching the Set. */
@@ -306,6 +313,17 @@ const STAGE_DISTANCE_WEIGHT = 0.5;
  */
 const NEARNESS_WEIGHT = 0.1;
 
+/**
+ * How much each column between a Spot and the nearer side wall counts against it for an
+ * Attendee with an Edge Preference. More than a cell's distance from the Stage counts, so
+ * they keep to the wall rather than drift in towards the Stage, but no more than a row
+ * away from the row they want, so their depth still follows their Eagerness.
+ */
+const EDGE_WEIGHT = 1;
+
+/** Mixed into the seed for the generator that gives out Edge Preferences, so its sequence differs from the main one. */
+const EDGE_PREFERENCE_SEED_MIX = 0x9e3779b9;
+
 /** How close (in counts against a Spot) two Spots must be to count as equally appealing, to absorb rounding. */
 const EQUAL_APPEAL_TOLERANCE = 1e-6;
 
@@ -401,6 +419,8 @@ interface Attendee {
   readonly wantedRow: number;
   /** How much a packed Spot puts the Attendee off (see `EagernessConfiguration.crowdAversion`). */
   readonly crowdAversion: number;
+  /** Whether the Attendee wants a Spot beside a side wall (see `EDGE_WEIGHT`). */
+  readonly edgePreference: boolean;
   /** The Spot the Attendee is heading for, or Settled in; null until they first choose one. */
   spot: Cell | null;
   /** When, in seconds into the Set, the Attendee next considers choosing another Spot. */
@@ -442,6 +462,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   /** Supplies every random choice of the Set, restarted from the seed for each Set. */
   let random!: Random;
   /**
+   * Supplies who has an Edge Preference, restarted from the seed for each Set. It is kept
+   * apart from `random`, so the share having one changes nothing else about the Crowd.
+   */
+  let edgePreferenceRandom!: Random;
+  /**
    * The centre of the Barrier covering each cell, keyed by `cellKey`, and the ways round
    * each end of each Barrier, keyed by its centre's `cellKey` and then side. Both are
    * worked out for the final layout when the doors open; an end against a wall or another
@@ -467,6 +492,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     crushes = [];
     nextCrushId = 0;
     random = createRandom(seed);
+    edgePreferenceRandom = createRandom(seed ^ EDGE_PREFERENCE_SEED_MIX);
     barrierAtCell = new Map();
     waysRound = new Map();
     spotCells = [];
@@ -492,6 +518,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       const arrival = findRoomAtEntrance();
       if (!arrival) return;
       const eagerness = drawEagerness();
+      const edgePreference = edgePreferenceRandom.next() < venue.edgePreferenceShare;
       const { speed, patience, crowdAversion } = venue.eagerness;
       attendees.push({
         id: attendees.length,
@@ -502,6 +529,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         patienceLeft: byEagerness(patience, eagerness),
         wantedRow: wantedRowFor(eagerness),
         crowdAversion: byEagerness(crowdAversion, eagerness),
+        edgePreference,
         spot: null,
         nextSpotChoice: 0,
         settled: false,
@@ -896,8 +924,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * How much counts against a Spot for an Attendee: the lower, the more appealing. It
    * adds up how many rows it is from the row they want, how far it is from the Stage, how
    * packed it is (by other Attendees in it and, less, in the cells around it) weighted by
-   * how much that puts them off, and a little for how far they would walk to it round
-   * the Barriers.
+   * how much that puts them off, a little for how far they would walk to it round the
+   * Barriers and, for an Attendee with an Edge Preference, how far it is from a side wall.
    */
   function spotCost(attendee: Attendee, spot: Cell, packing: readonly number[]): number {
     const middle = cellCentre(spot);
@@ -910,8 +938,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       Math.abs(spot.row - attendee.wantedRow) +
       STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)) +
       attendee.crowdAversion * packed +
-      NEARNESS_WEIGHT * walk
+      NEARNESS_WEIGHT * walk +
+      (attendee.edgePreference ? EDGE_WEIGHT * columnsFromSideWall(spot) : 0)
     );
+  }
+
+  /** How many columns lie between a cell and the nearer side wall of the Venue: 0 beside one. */
+  function columnsFromSideWall({ column }: Cell): number {
+    return Math.min(column, venue.floor.columns - 1 - column);
   }
 
   /**
@@ -1292,11 +1326,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         barriers: barrierCentres().map((centre) => ({ cells: barrierCellsAt(centre) })),
         barriersRemaining: venue.barrierAllowance - barriers.size,
         density: measureDensity(),
-        attendees: attendees.map(({ id, x, y, compression, eagerness, spot, settled, enjoyment }) => ({
+        attendees: attendees.map(({ id, x, y, compression, eagerness, edgePreference, spot, settled, enjoyment }) => ({
           id,
           position: { x, y },
           compression,
           eagerness,
+          edgePreference,
           spot: spot && { column: spot.column, row: spot.row },
           settled,
           enjoyment,

@@ -20,6 +20,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     crowdStiffness: 5,
     barrierAllowance: 3,
     eagerness: eagerness(),
+    edgePreferenceShare: 0,
     densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
     maxSeverity: 10,
     enjoyment: { atStage: 1, atBack: 1, fadeDistance: 10, inCrushFraction: 1 },
@@ -922,6 +923,103 @@ describe("Spots", () => {
   it("chooses the same Spots the same way every time for a seed", () => {
     const venue = openVenue({ setLength: 20 });
 
+    expectIdenticalGigs(createGig(venue, SEED), createGig(venue, SEED));
+  });
+});
+
+describe("Edge Preference", () => {
+  /** An open Venue whose Crowd is spread in Eagerness, with the given share preferring an edge. */
+  function edgeVenue(edgePreferenceShare: number, overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 17, rows: 14 },
+      stage: { column: 0, row: 0, columns: 17, rows: 2 },
+      entrance: { column: 2, row: 13, columns: 13 },
+      capacity: 10,
+      arrivalInterval: 1,
+      edgePreferenceShare,
+      // Patience that runs out, as in a real Venue, so two who want the same cell by the
+      // wall Settle side by side instead of jostling for it all Set.
+      eagerness: eagerness({ draws: 1, furthestWantedRow: 10, patience: { least: 3, most: 8 }, crowdAversion: { least: 0.5, most: 0.5 } }),
+      ...overrides,
+    });
+  }
+
+  /** The Attendees once the whole Capacity has arrived and had time to reach their Spots. */
+  function settledCrowd(venue: VenueConfiguration, seed = SEED) {
+    const gig = createGig(venue, seed);
+    gig.openDoors();
+    stepTimes(gig, 450);
+    return gig.snapshot().attendees;
+  }
+
+  it("gives roughly the configured share of Attendees an Edge Preference", () => {
+    // Every Attendee in at once along a wide Entrance; who has an Edge Preference is
+    // decided as they arrive, so the Set need be no longer than that.
+    const shareWithPreference = (share: number) => {
+      const attendees = settledCrowd(edgeVenue(share, { capacity: 100, arrivalInterval: 0.1, setLength: 12 }));
+      expect(attendees).toHaveLength(100);
+      return attendees.filter((attendee) => attendee.edgePreference).length / attendees.length;
+    };
+
+    expect(shareWithPreference(0)).toBe(0);
+    const share = shareWithPreference(0.2);
+    expect(share).toBeGreaterThan(0.1);
+    expect(share).toBeLessThan(0.3);
+    expect(shareWithPreference(1)).toBe(1);
+  });
+
+  it("gives Edge Preference independently of Eagerness", () => {
+    // Several seeds' Crowds together, so one Crowd's luck of the draw cannot decide it.
+    const venue = edgeVenue(0.5, { capacity: 100, arrivalInterval: 0.1, setLength: 12 });
+    const attendees = [1, 2, 3, 4].flatMap((seed) => settledCrowd(venue, seed));
+    const averageEagerness = (group: typeof attendees) =>
+      group.reduce((sum, attendee) => sum + attendee.eagerness, 0) / group.length;
+
+    const preferring = attendees.filter((attendee) => attendee.edgePreference);
+    const notPreferring = attendees.filter((attendee) => !attendee.edgePreference);
+    expect(Math.abs(averageEagerness(preferring) - averageEagerness(notPreferring))).toBeLessThan(0.1);
+  });
+
+  it("Settles Attendees with an Edge Preference beside a side wall, and the rest out in the open Floor", () => {
+    const venue = edgeVenue(0.5, { capacity: 16 });
+    const attendees = settledCrowd(venue);
+
+    expect(attendees).toHaveLength(16);
+    expect(attendees.every((attendee) => attendee.settled)).toBe(true);
+    const fromSideWall = (attendee: (typeof attendees)[number]) => Math.min(attendee.position.x, venue.floor.columns - attendee.position.x);
+    const preferring = attendees.filter((attendee) => attendee.edgePreference);
+    const notPreferring = attendees.filter((attendee) => !attendee.edgePreference);
+    expect(preferring.length).toBeGreaterThan(0);
+    expect(notPreferring.length).toBeGreaterThan(0);
+    for (const attendee of preferring) expect(fromSideWall(attendee)).toBeLessThan(2);
+    expect(notPreferring.filter((attendee) => fromSideWall(attendee) < 2).length).toBeLessThan(notPreferring.length / 2);
+  });
+
+  it("still Settles an Attendee with an Edge Preference at around the depth their Eagerness wants", () => {
+    // As for an Attendee without one: the furthest wanted row is 10 and the front row is 2,
+    // and patience is so short that being blocked for even a few steps would Settle them.
+    const venue = edgeVenue(1, {
+      capacity: 1,
+      eagerness: eagerness({ draws: 1, furthestWantedRow: 10, patience: patience(0.3) }),
+    });
+    const attendees = [1, 2, 3, 4, 5, 6, 7, 8].map((seed) => settledCrowd(venue, seed)[0]!);
+
+    expect(new Set(attendees.map((attendee) => attendee.spot!.row)).size).toBeGreaterThan(3);
+    for (const attendee of attendees) {
+      expect(attendee.edgePreference).toBe(true);
+      expect(attendee.settled).toBe(true);
+      expect([0, venue.floor.columns - 1]).toContain(attendee.spot!.column);
+      const wantedRow = 10 + (2 - 10) * attendee.eagerness;
+      expect(Math.abs(attendee.spot!.row - wantedRow)).toBeLessThanOrEqual(0.75);
+    }
+  });
+
+  it("gives the same Attendees an Edge Preference, and plays out the same way, every time for a seed", () => {
+    const venue = edgeVenue(0.5, { capacity: 30, arrivalInterval: 0.3, setLength: 20 });
+    const preferences = (seed: number) => settledCrowd(venue, seed).map((attendee) => attendee.edgePreference);
+
+    expect(preferences(SEED)).toEqual(preferences(SEED));
+    expect(preferences(SEED + 1)).not.toEqual(preferences(SEED));
     expectIdenticalGigs(createGig(venue, SEED), createGig(venue, SEED));
   });
 });

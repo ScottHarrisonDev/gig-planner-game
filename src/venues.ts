@@ -22,6 +22,7 @@ export const clubVenue: VenueConfiguration = {
     wantedRowSpread: 2,
     crowdAversion: { least: 2, most: 0.2 },
   },
+  edgePreferenceShare: 0.2,
   densityThreshold: 1.6,
   maxSeverity: 10,
   enjoyment: { atStage: 1, atBack: 0.2, fadeDistance: 26, inCrushFraction: 0.25 },
