@@ -10,6 +10,7 @@ import { computeFlowField, type FlowField } from "./flow-field";
 import { enjoymentRate } from "./enjoyment";
 import { measurePush } from "./push";
 import { createRandom, type Random } from "./random";
+import { chooseWayRound, type Occupant, type SteppedRound } from "./step-round";
 
 export interface Cell {
   readonly column: number;
@@ -424,13 +425,34 @@ interface Attendee {
   enjoyment: number;
   /** The side chosen round the Barrier straight ahead, kept until the Attendee is past it. */
   detour: Detour | null;
+  /**
+   * Whether the Attendee, still walking, was blocked on their last step (boxed in, or
+   * getting too little way): to anyone behind them they are not moving, as much as if they
+   * had Settled.
+   */
+  blocked: boolean;
+  /**
+   * The last time the Attendee stepped round someone who wasn't moving: the cell they
+   * stepped out of and the side they took. They never step round straight back into that
+   * cell, and stood in it they keep to that side while it stays open. Forgotten once
+   * nobody who isn't moving stands in their way.
+   */
+  steppedRound: SteppedRound | null;
 }
+
+/**
+ * Whether working out where an Attendee is heading is for them to walk there, making and
+ * remembering choices, or only to look, as for the push of the Crowd.
+ */
+type Mode = "walk" | "look";
 
 /** One Attendee's walk during a step: where they started and which way they were heading. */
 interface Walk {
   readonly attendee: Attendee;
   readonly start: Position;
   readonly heading: Position;
+  /** Whether someone who isn't moving stood in their way with no free cell to step round them into. */
+  readonly boxedIn: boolean;
 }
 
 /**
@@ -552,6 +574,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         settled: false,
         enjoyment: 0,
         detour: null,
+        blocked: false,
+        steppedRound: null,
       });
       crowd.place(attendees.length - 1, arrival);
     }
@@ -600,8 +624,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     const walks: Walk[] = [];
     for (const attendee of attendees) {
       if (attendee.settled) continue;
-      const { target, roomAhead, heading } = headingTowardsSpot(attendee);
-      walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading });
+      const { target, roomAhead, heading, boxedIn } = headingTowardsSpot(attendee);
+      walks.push({ attendee, start: { x: attendee.x, y: attendee.y }, heading, boxedIn });
       if (roomAhead <= 0 || distanceBetween(attendee, target) === 0) continue;
       const stride = attendee.speed * dt;
       const travel = Math.min(stride, roomAhead, roomToWalk(attendee, heading, stride));
@@ -613,17 +637,23 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Settles each Attendee who walked and has reached their Spot. One who got less than a
-   * fraction of a full step's walk towards it is blocked instead: they
-   * lose patience, and Settle when it runs out. Progress is measured once the Crowd has
-   * been pushed apart, because an Attendee who steps forward only to be pushed straight
-   * back again is as blocked as one who could not step at all.
+   * Settles each Attendee who walked and has reached their Spot. One who is blocked
+   * instead loses patience, and Settles when it runs out. They are blocked if someone who
+   * isn't moving stood in their way with no free cell to step round them into (boxed in),
+   * or they got less than a fraction of a full step's walk the way they were heading. That
+   * way is round anyone in their way who isn't moving, when there is a free cell to step
+   * round into, so stepping round costs no patience unless they can't squeeze into it.
+   * Progress is measured once the Crowd has been pushed apart, because an Attendee who
+   * steps forward only to be pushed straight back again is as blocked as one who could not
+   * step at all.
    */
   function settleWhereSatisfied(walks: readonly Walk[], dt: number): void {
-    for (const { attendee, start, heading } of walks) {
+    for (const { attendee, start, heading, boxedIn } of walks) {
+      attendee.blocked = false;
       if (attendee.spot && distanceBetween(attendee, standingPointIn(attendee.spot)) <= SPOT_REACHED_TOLERANCE) {
         attendee.settled = true;
-      } else if (distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
+      } else if (boxedIn || distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
+        attendee.blocked = true;
         attendee.patienceLeft -= dt;
         if (attendee.patienceLeft <= TIME_EPSILON) attendee.settled = true;
       }
@@ -794,12 +824,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   /**
    * Works out how hard each Attendee is being squashed by the push of the Crowd (see
    * `measurePush`), and so how compressed they are. Every Attendee who has not Settled
-   * pushes the way they are walking, towards their Spot.
+   * pushes the way they are walking from where they now stand, towards their Spot or
+   * round someone in their way. Working that out only looks: it changes nothing about
+   * them and draws nothing from the Gig's random choices.
    */
   function measureCompression(): void {
     const pushers = attendees.map((attendee) => ({
       position: { x: attendee.x, y: attendee.y },
-      heading: attendee.settled ? null : headingTowardsSpot(attendee).heading,
+      heading: attendee.settled ? null : headingTowardsSpot(attendee, "look").heading,
     }));
     const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles });
     attendees.forEach((attendee, index) => {
@@ -811,20 +843,32 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * Where an Attendee is heading for next on their way to their Spot: towards the end of
    * a Barrier they are going round until they are beside it, then along the way to the
    * Spot, to the middle of the next cell; in or next to the Spot, to where they mean to
-   * stand in it.
+   * stand in it. If someone who isn't moving stands in the cell they are heading into,
+   * they head for the middle of a cell to step round them into instead, if there is one
+   * (see `wayAside`); if there is none they are `boxedIn`, and head on into them.
    * An Attendee who has not chosen a Spot yet heads for the front of the Floor and then
    * the nearest point of the Stage. `heading` is the unit direction there (straight up
    * the Venue if they are already on the spot), and `roomAhead` how far they may walk
    * before stopping there: unlimited while passing through a cell on the way.
+   * With `"look"`, it only looks (see `wayAside`).
    */
-  function headingTowardsSpot(attendee: Attendee): { target: Position; roomAhead: number; heading: Position } {
+  function headingTowardsSpot(attendee: Attendee, mode: Mode = "walk"): {
+    target: Position;
+    roomAhead: number;
+    heading: Position;
+    boxedIn: boolean;
+  } {
     const cell = cellOf(attendee);
     const { spot, detour } = attendee;
     const way = detour && wayRoundFor(detour);
     const next = way?.field.nextCell(cell) ?? (spot ? wayToSpot(spot) : flowField).nextCell(cell);
     let target: Position;
     let roomAhead = Infinity;
-    if (next && !(spot && sameCell(next, spot))) {
+    const aside = next && spot ? wayAside(attendee, cell, next, mode) : undefined;
+    const boxedIn = aside === null;
+    if (aside) {
+      target = cellCentre(aside);
+    } else if (next && !(spot && sameCell(next, spot))) {
       target = cellCentre(next);
     } else if (spot) {
       target = standingPointIn(spot);
@@ -837,7 +881,53 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     const heading = distance > 0
       ? { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance }
       : { x: 0, y: -1 };
-    return { target, roomAhead, heading };
+    return { target, roomAhead, heading, boxedIn };
+  }
+
+  /**
+   * The cell an Attendee standing in `cell` steps round into when someone who isn't moving
+   * (Settled, or walking but blocked themselves) stands in `next`, the cell they are
+   * heading into (see `chooseWayRound`). Undefined if nobody who isn't moving is in the
+   * way; null if they are boxed in. When walking, it remembers where they stepped round
+   * from and which side they took, and forgets it once nobody who isn't moving is in their
+   * way. With `"look"` it remembers and forgets nothing, and where a random pick of side
+   * would be needed it takes the left, so that looking never uses up the Gig's random
+   * choices.
+   */
+  function wayAside(attendee: Attendee, cell: Cell, next: Cell, mode: Mode): Cell | null | undefined {
+    const walking = mode === "walk";
+    const occupant = (of: Cell) => occupantOf(of, attendee);
+    if (occupant(next) !== "still") {
+      if (walking) attendee.steppedRound = null;
+      return undefined;
+    }
+    const way = chooseWayRound(cell, next, attendee.steppedRound, {
+      isOpenFloor,
+      distanceToFront: (of) => flowField.distanceToFront(of),
+      occupant,
+      random: walking ? () => random.next() : () => 0,
+    });
+    if (!way) return null;
+    if (walking) attendee.steppedRound = { from: cell, side: way.side };
+    return way.cell;
+  }
+
+  /**
+   * Who, other than `except`, stands in a cell: someone who isn't moving (Settled, or
+   * walking but blocked) if anyone there isn't, else someone moving if anyone is there.
+   */
+  function occupantOf(cell: Cell, except: Attendee): Occupant {
+    const others = othersIn(cell, except);
+    if (others.some((other) => other.settled || other.blocked)) return "still";
+    return others.length > 0 ? "moving" : "nobody";
+  }
+
+  /** Everyone but `except` standing in a cell. */
+  function othersIn(cell: Cell, except: Attendee): Attendee[] {
+    return crowd
+      .near(cellCentre(cell), Math.SQRT1_2)
+      .map((index) => attendees[index]!)
+      .filter((other) => other !== except && sameCell(cellOf(other), cell));
   }
 
   /**

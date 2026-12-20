@@ -604,6 +604,97 @@ describe("Eagerness and Settling", () => {
   });
 });
 
+describe("stepping round Attendees who aren't moving", () => {
+  /**
+   * A Venue `columns` wide with the Stage across the top two rows and a one-cell Entrance
+   * at `entranceColumn`. Attendees arrive a second apart and nobody minds a packed Spot, so
+   * everyone heads for the front cell straight ahead of the Entrance, the first to arrive
+   * Settles in it, and everyone after meets them there.
+   */
+  function queueVenue(
+    columns: number,
+    entranceColumn: number,
+    overrides: Partial<VenueConfiguration> = {},
+  ): VenueConfiguration {
+    return smallVenue({
+      floor: { columns, rows: 12 },
+      stage: { column: 0, row: 0, columns, rows: 2 },
+      entrance: { column: entranceColumn, row: 11, columns: 1 },
+      arrivalInterval: 1,
+      attendeeSpeed: 2,
+      ...overrides,
+    });
+  }
+
+  /** The cell each Attendee is standing in, by arrival order. */
+  function cellsStoodIn(gig: Gig): Cell[] {
+    return gig.snapshot().attendees.map(({ position }) => ({
+      column: Math.floor(position.x),
+      row: Math.floor(position.y),
+    }));
+  }
+
+  it("steps round a Settled Attendee into open space beside them and keeps advancing instead of Settling behind them", () => {
+    const gig = createGig(queueVenue(3, 1, { capacity: 2, eagerness: eagerness({ patience: patience(1) }) }), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 150);
+
+    const { attendees } = gig.snapshot();
+    expect(attendees.every((attendee) => attendee.settled)).toBe(true);
+    // Both in the front row, side by side, not one behind the other in row 3.
+    expect(cellsStoodIn(gig).map(({ row }) => row)).toEqual([2, 2]);
+  });
+
+  it("still Settles an Attendee who is boxed in, with nobody moving ahead and no free cell diagonally ahead or beside", () => {
+    // A single-file Venue with the cell ahead held by someone Settled and walls either side.
+    const gig = createGig(queueVenue(1, 0, { capacity: 2, eagerness: eagerness({ patience: patience(2) }) }), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 120);
+
+    expect(gig.snapshot().attendees.map((attendee) => attendee.settled)).toEqual([true, true]);
+    expect(cellsStoodIn(gig)).toEqual([{ column: 0, row: 2 }, { column: 0, row: 3 }]);
+  });
+
+  /**
+   * Which way the second Attendee steps round the first, Settled in front of the
+   * Entrance: the side of the Entrance's column they are first seen on.
+   */
+  function sideSteppedRound(venue: VenueConfiguration, seed: number): "left" | "right" | undefined {
+    const gig = createGig(venue, seed);
+    gig.openDoors();
+    const middle = venue.entrance.column + 0.5;
+    for (let i = 0; i < 150; i++) {
+      gig.step(0.1);
+      const second = gig.snapshot().attendees[1];
+      if (second && Math.abs(second.position.x - middle) > 0.5) return second.position.x < middle ? "left" : "right";
+    }
+    return undefined;
+  }
+
+  it("steps round both sides in a symmetrical setup, picking at random", () => {
+    const venue = queueVenue(3, 1, { capacity: 2, eagerness: eagerness({ patience: patience(1) }) });
+    const sides = Array.from({ length: 12 }, (_, index) => sideSteppedRound(venue, index + 1));
+
+    expect(new Set(sides)).toEqual(new Set(["left", "right"]));
+  });
+
+  it("steps round on the side with more room", () => {
+    // The first Settles in column 1 of four: one free cell to their left, two to their right.
+    const venue = queueVenue(4, 1, { capacity: 2, eagerness: eagerness({ patience: patience(1) }) });
+    const sides = Array.from({ length: 12 }, (_, index) => sideSteppedRound(venue, index + 1));
+
+    expect(sides.every((side) => side === "right")).toBe(true);
+  });
+
+  it("steps round the same way every time for a seed", () => {
+    const venue = queueVenue(5, 2, { capacity: 12, setLength: 30, eagerness: eagerness({ patience: patience(3) }) });
+
+    expectIdenticalGigs(createGig(venue, SEED), createGig(venue, SEED));
+  });
+});
+
 describe("going round a Barrier", () => {
   /**
    * An 11-column Venue, symmetrical about the middle of column 5, with the Entrance there
@@ -959,7 +1050,7 @@ describe("Spots", () => {
       eagerness: eagerness({
         draws: 3,
         speed: { least: 0.6, most: 1.4 },
-        patience: { least: 6, most: 12 },
+        patience: { least: 12, most: 20 },
         crowdAversion: { least: 0.1, most: 0.01 },
       }),
     });
@@ -1598,10 +1689,11 @@ function wideVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigurat
     setLength: 90,
     barrierAllowance: 12,
     // Minding a packed Spot just enough to spread along the Stage.
-    eagerness: eagerness({ patience: patience(6), crowdAversion: { least: 0.05, most: 0.05 } }),
+    eagerness: eagerness({ patience: patience(12), crowdAversion: { least: 0.05, most: 0.05 } }),
     // Low enough that the open Floor's Crowd, pushing towards Spots along the Stage, still
-    // ends up in a Crush there.
-    densityThreshold: 1.8,
+    // ends up in a Crush there, even though Attendees step round anyone not moving and
+    // Settle once boxed in, which spreads the Crowd and eases the push.
+    densityThreshold: 1.6,
     maxSeverity: 10,
     ...overrides,
   });
