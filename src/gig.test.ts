@@ -12,7 +12,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     stage: { column: 0, row: 0, columns: 10, rows: 2 },
     entrance: { column: 5, row: 11, columns: 1 },
     capacity: 5,
-    arrivalInterval: 1,
+    arrivalWindow: 5,
     setLength: 60,
     attendeeSpeed: 2,
     attendeeRadius: 0.4,
@@ -233,24 +233,75 @@ describe("arrivals", () => {
     expect(gig.snapshot().attendees).toHaveLength(0);
   });
 
-  it("admits the first Attendee as the doors open, then one per arrival interval", () => {
-    const gig = createGig(smallVenue({ capacity: 10, arrivalInterval: 1 }), SEED);
+  it("admits the first Attendee as the Entrance opens", () => {
+    const gig = createGig(smallVenue({ capacity: 10, arrivalWindow: 10 }), SEED);
 
     gig.openDoors();
-    expect(gig.snapshot().attendees).toHaveLength(1);
 
-    stepTimes(gig, 5); // 0.5s
     expect(gig.snapshot().attendees).toHaveLength(1);
+  });
 
-    stepTimes(gig, 5); // 1.0s
+  it("admits the nth of N Attendees at window × (1 − √(1 − n/N))", () => {
+    // 4 Attendees over 8s arrive at 0s, 8(1 − √0.75) ≈ 1.07s, 8(1 − √0.5) ≈ 2.34s and 8(1 − √0.25) = 4s.
+    const gig = createGig(smallVenue({ capacity: 4, arrivalWindow: 8 }), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 10); // 1.0s
+    expect(gig.snapshot().attendees).toHaveLength(1);
+    stepTimes(gig, 1); // 1.1s
     expect(gig.snapshot().attendees).toHaveLength(2);
-
-    stepTimes(gig, 25); // 3.5s
+    stepTimes(gig, 12); // 2.3s
+    expect(gig.snapshot().attendees).toHaveLength(2);
+    stepTimes(gig, 1); // 2.4s
+    expect(gig.snapshot().attendees).toHaveLength(3);
+    stepTimes(gig, 15); // 3.9s
+    expect(gig.snapshot().attendees).toHaveLength(3);
+    stepTimes(gig, 1); // 4.0s
     expect(gig.snapshot().attendees).toHaveLength(4);
   });
 
+  /** A Venue with an Entrance wide enough that nobody waits outside for room to arrive. */
+  function roomyVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 30, rows: 40 },
+      stage: { column: 0, row: 0, columns: 30, rows: 2 },
+      entrance: { column: 1, row: 39, columns: 28 },
+      capacity: 200,
+      arrivalWindow: 30,
+      ...overrides,
+    });
+  }
+
+  it("admits more Attendees in the first third of the arrival window than in the last third", () => {
+    const venue = roomyVenue();
+    const { arrivalWindow, capacity } = venue;
+
+    const times = arrivalTimes(venue, SEED);
+
+    const firstThird = times.filter((time) => time <= arrivalWindow / 3).length;
+    const lastThird = times.filter((time) => time > (2 * arrivalWindow) / 3).length;
+    expect(firstThird).toBeGreaterThan(lastThird);
+    // Half are due by window × (1 − √½), about 29% of the way through.
+    const halfDue = arrivalWindow * (1 - Math.SQRT1_2);
+    expect(times.filter((time) => time <= halfDue + 0.1).length).toBeGreaterThanOrEqual(capacity / 2);
+  });
+
+  it("has every Attendee in by the end of the arrival window, given room at the Entrance", () => {
+    const venue = roomyVenue();
+
+    const times = arrivalTimes(venue, SEED);
+
+    expect(times).toHaveLength(venue.capacity);
+    expect(Math.max(...times)).toBeLessThanOrEqual(venue.arrivalWindow);
+  });
+
+  it("brings the club Venue's 500 Attendees in over an arrival window of about a minute", () => {
+    expect(clubVenue.capacity).toBe(500);
+    expect(clubVenue.arrivalWindow).toBe(60);
+  });
+
   it("stops admitting Attendees once Capacity has arrived", () => {
-    const gig = createGig(smallVenue({ capacity: 3, arrivalInterval: 1 }), SEED);
+    const gig = createGig(smallVenue({ capacity: 3, arrivalWindow: 3 }), SEED);
     gig.openDoors();
 
     stepTimes(gig, 100); // 10s
@@ -271,7 +322,7 @@ describe("arrivals", () => {
 
   it("brings Attendees in across the whole width of a wide Entrance", () => {
     const entrance = { column: 1, row: 11, columns: 8 };
-    const arrivals = arrivalPoints(smallVenue({ entrance, capacity: 40, arrivalInterval: 0.5 }), SEED);
+    const arrivals = arrivalPoints(smallVenue({ entrance, capacity: 40, arrivalWindow: 20 }), SEED);
 
     expect(arrivals).toHaveLength(40);
     for (const { x, y } of arrivals) {
@@ -308,6 +359,23 @@ function arrivalPoints(venue: VenueConfiguration, seed: number): { x: number; y:
     record();
   }
   return arrivals;
+}
+
+/** Runs a Gig with no Barriers until the Set ends, returning when each Attendee came in, in order of arrival. */
+function arrivalTimes(venue: VenueConfiguration, seed: number): number[] {
+  const gig = createGig(venue, seed);
+  const times: number[] = [];
+  const record = () => {
+    const { attendees, setElapsed } = gig.snapshot();
+    while (times.length < attendees.length) times.push(setElapsed);
+  };
+  gig.openDoors();
+  record();
+  while (gig.snapshot().phase === "Running" && times.length < venue.capacity) {
+    gig.step(0.1);
+    record();
+  }
+  return times;
 }
 
 /** Distance from a point to the nearest point of a cell region (0 if the point is inside it). */
@@ -371,7 +439,7 @@ describe("walking to the Stage", () => {
   });
 
   it("never lets any Attendee onto the Stage", () => {
-    const venue = smallVenue({ capacity: 20, arrivalInterval: 0.3, attendeeRadius: 0.4 });
+    const venue = smallVenue({ capacity: 20, arrivalWindow: 6, attendeeRadius: 0.4 });
     const gig = createGig(venue, SEED);
     gig.openDoors();
 
@@ -395,7 +463,7 @@ function pairs<T>(items: readonly T[]): [T, T][] {
 
 describe("the soft-body Crowd", () => {
   it("never lets Attendees overlap beyond the allowed compression", () => {
-    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, maxCompression: 0.3 });
+    const venue = smallVenue({ capacity: 40, arrivalWindow: 8, attendeeRadius: 0.4, maxCompression: 0.3 });
     const gig = createGig(venue, SEED);
     gig.openDoors();
     const closest = 2 * 0.4 * (1 - 0.3);
@@ -416,7 +484,7 @@ describe("the soft-body Crowd", () => {
       stage: { column: 0, row: 0, columns: 4, rows: 2 },
       entrance: { column: 2, row: 11, columns: 1 },
       capacity: 30,
-      arrivalInterval: 0.2,
+      arrivalWindow: 6,
     });
     const gig = createGig(venue, SEED);
     gig.openDoors();
@@ -430,7 +498,7 @@ describe("the soft-body Crowd", () => {
   });
 
   it("leaves Attendees with space around them uncompressed", () => {
-    const gig = createGig(smallVenue({ capacity: 5, arrivalInterval: 1, attendeeSpeed: 2 }), SEED);
+    const gig = createGig(smallVenue({ capacity: 5, arrivalWindow: 5, attendeeSpeed: 2 }), SEED);
     gig.openDoors();
 
     for (let i = 0; i < 40; i++) {
@@ -443,7 +511,7 @@ describe("the soft-body Crowd", () => {
 
 describe("Barriers", () => {
   it("never lets an Attendee pass through a Barrier", () => {
-    const venue = smallVenue({ capacity: 30, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 2 });
+    const venue = smallVenue({ capacity: 30, arrivalWindow: 6, attendeeRadius: 0.4, barrierAllowance: 2 });
     const gig = createGig(venue, SEED);
     // Two Barriers side by side across columns 2 to 7.
     for (const column of [3, 6]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
@@ -465,7 +533,7 @@ describe("Barriers", () => {
   });
 
   it("never lets an Attendee through a Barrier while the Crowd squeezes through a one-cell gap", () => {
-    const venue = smallVenue({ capacity: 40, arrivalInterval: 0.2, attendeeRadius: 0.4, barrierAllowance: 3 });
+    const venue = smallVenue({ capacity: 40, arrivalWindow: 8, attendeeRadius: 0.4, barrierAllowance: 3 });
     const gig = createGig(venue, SEED);
     // A line across row 6 with a gap only at column 6, so the Crowd queues and presses against its edges.
     for (const column of [1, 4, 8]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
@@ -494,7 +562,7 @@ describe("routing around Barriers", () => {
   it("routes Attendees through a gap in a line of Barriers to the Stage edge", () => {
     const venue = smallVenue({
       capacity: 3,
-      arrivalInterval: 1,
+      arrivalWindow: 3,
       barrierAllowance: 3,
       // Minding a taken Spot enough to pick a free one along the Stage rather than queue.
       eagerness: eagerness({ crowdAversion: { least: 0.5, most: 0.5 } }),
@@ -587,7 +655,7 @@ describe("Eagerness and Settling", () => {
       stage: { column: 0, row: 0, columns: 4, rows: 2 },
       entrance: { column: 2, row: 11, columns: 1 },
       capacity: 30,
-      arrivalInterval: 0.2,
+      arrivalWindow: 6,
       eagerness: eagerness({ patience: patience(1) }),
     });
     const gig = createGig(venue, SEED);
@@ -607,10 +675,12 @@ describe("Eagerness and Settling", () => {
 describe("stepping round Attendees who aren't moving", () => {
   /**
    * A Venue `columns` wide with the Stage across the top two rows and a one-cell Entrance
-   * at `entranceColumn`. Attendees arrive a second apart and nobody minds a packed Spot, so
+   * at `entranceColumn`. Attendees arrive over a second apart and nobody minds a packed Spot, so
    * everyone heads for the front cell straight ahead of the Entrance, the first to arrive
    * Settles in it, and everyone after meets them there.
    */
+  const QUEUE_CAPACITY = 5;
+
   function queueVenue(
     columns: number,
     entranceColumn: number,
@@ -620,9 +690,11 @@ describe("stepping round Attendees who aren't moving", () => {
       floor: { columns, rows: 12 },
       stage: { column: 0, row: 0, columns, rows: 2 },
       entrance: { column: entranceColumn, row: 11, columns: 1 },
-      arrivalInterval: 1,
       attendeeSpeed: 2,
       ...overrides,
+      // Twice Capacity, so the first two are over a second apart and later arrivals further.
+      arrivalWindow: 2 * (overrides.capacity ?? QUEUE_CAPACITY),
+      capacity: overrides.capacity ?? QUEUE_CAPACITY,
     });
   }
 
@@ -706,7 +778,7 @@ describe("going round a Barrier", () => {
       stage: { column: 0, row: 0, columns: 11, rows: 2 },
       entrance: { column: 5, row: 11, columns: 1 },
       capacity: 30,
-      arrivalInterval: 1,
+      arrivalWindow: 30,
       setLength: 40,
       // Nobody minds a packed Spot, so everyone wants the same front Spot and the side
       // they take round the Barrier depends only on the way there.
@@ -778,7 +850,7 @@ describe("Eagerness that varies by Attendee", () => {
     const venue = smallVenue({
       entrance: { column: 1, row: 11, columns: 8 },
       capacity: 20,
-      arrivalInterval: 0.2,
+      arrivalWindow: 4,
       eagerness: varied(),
     });
     const eagernessOf = (seed: number) => {
@@ -805,7 +877,7 @@ describe("Eagerness that varies by Attendee", () => {
       stage: { column: 0, row: 0, columns: 20, rows: 2 },
       entrance: { column: 1, row: 29, columns: 18 },
       capacity: 100,
-      arrivalInterval: 0.1,
+      arrivalWindow: 10,
       eagerness: varied({ draws: 4 }),
     });
     const gig = createGig(venue, SEED);
@@ -821,7 +893,7 @@ describe("Eagerness that varies by Attendee", () => {
 
   it("walks a more eager Attendee faster than a less eager one", () => {
     // Arrivals far enough apart that nobody gets in anyone's way on the first steps up the Floor.
-    const venue = smallVenue({ capacity: 8, arrivalInterval: 3, setLength: 30, eagerness: varied() });
+    const venue = smallVenue({ capacity: 8, arrivalWindow: 24, setLength: 30, eagerness: varied() });
     const gig = createGig(venue, SEED);
     gig.openDoors();
 
@@ -873,7 +945,7 @@ describe("Eagerness that varies by Attendee", () => {
       stage: { column: 0, row: 0, columns: 17, rows: 2 },
       entrance: { column: 2, row: 13, columns: 13 },
       capacity: 40,
-      arrivalInterval: 0.3,
+      arrivalWindow: 12,
       eagerness: varied({ draws: 1, patience: { least: 4, most: 10 }, crowdAversion: { least: 0.5, most: 0.05 } }),
     });
     const gig = createGig(venue, SEED);
@@ -897,7 +969,7 @@ describe("Eagerness that varies by Attendee", () => {
     const venue = smallVenue({
       entrance: { column: 1, row: 11, columns: 8 },
       capacity: 30,
-      arrivalInterval: 0.3,
+      arrivalWindow: 9,
       eagerness: eagerness({ draws: 1, patience: patience(4), crowdAversion: { least: 4, most: 0 } }),
     });
     const crowds = [1, 2, 3].map((seed) => {
@@ -919,30 +991,32 @@ describe("Eagerness that varies by Attendee", () => {
   it("gives the more eager more patience when blocked", () => {
     // A corridor one cell wide: the first Attendee in walks up to the Stage, and everyone
     // after is blocked behind whoever came before, until their patience runs out.
-    const arrivalInterval = 2;
     const venue = smallVenue({
       floor: { columns: 1, rows: 16 },
       stage: { column: 0, row: 0, columns: 1, rows: 2 },
       entrance: { column: 0, row: 15, columns: 1 },
       capacity: 8,
-      arrivalInterval,
+      arrivalWindow: 16,
       eagerness: eagerness({ draws: 1, patience: { least: 1, most: 20 } }),
     });
     const gig = createGig(venue, SEED);
     gig.openDoors();
+    const arrivedAt = new Map<number, number>();
     const settledAt = new Map<number, number>();
-    let elapsed = 0;
     while (gig.snapshot().phase === "Running") {
       gig.step(0.1);
-      elapsed += 0.1;
-      for (const { id, settled } of gig.snapshot().attendees) if (settled && !settledAt.has(id)) settledAt.set(id, elapsed);
+      const { attendees, setElapsed } = gig.snapshot();
+      for (const { id, settled } of attendees) {
+        if (!arrivedAt.has(id)) arrivedAt.set(id, setElapsed);
+        if (settled && !settledAt.has(id)) settledAt.set(id, setElapsed);
+      }
     }
 
     // How long after arriving each blocked Attendee Settled. Some walk a little further
     // than others before they are blocked, so only Eagerness that clearly differs counts.
     const blocked = gig.snapshot().attendees.slice(1);
     expect(blocked).toHaveLength(7);
-    const waited = ({ id }: (typeof blocked)[number]) => settledAt.get(id)! - id * arrivalInterval;
+    const waited = ({ id }: (typeof blocked)[number]) => settledAt.get(id)! - arrivedAt.get(id)!;
     for (const keener of blocked) {
       for (const other of blocked) {
         if (keener.eagerness - other.eagerness > 0.1) expect(waited(keener)).toBeGreaterThan(waited(other));
@@ -959,7 +1033,7 @@ describe("Spots", () => {
       stage: { column: 0, row: 0, columns: 17, rows: 2 },
       entrance: { column: 8, row: 13, columns: 1 },
       capacity: 30,
-      arrivalInterval: 0.5,
+      arrivalWindow: 15,
       setLength: 60,
       eagerness: eagerness({
         draws: 3,
@@ -1020,7 +1094,7 @@ describe("Spots", () => {
     // it being taken. The first gets there and Settles; the second must go elsewhere.
     const venue = openVenue({
       capacity: 2,
-      arrivalInterval: 1,
+      arrivalWindow: 4, // the second arrives about a second after the first
       eagerness: eagerness({ crowdAversion: { least: 2, most: 2 } }),
     });
     const gig = createGig(venue, SEED);
@@ -1077,7 +1151,7 @@ describe("Edge Preference", () => {
       stage: { column: 0, row: 0, columns: 17, rows: 2 },
       entrance: { column: 2, row: 13, columns: 13 },
       capacity: 10,
-      arrivalInterval: 1,
+      arrivalWindow: 10,
       edgePreferenceShare,
       // Patience that runs out, as in a real Venue, so two who want the same cell by the
       // wall Settle side by side instead of jostling for it all Set.
@@ -1098,7 +1172,7 @@ describe("Edge Preference", () => {
     // Every Attendee in at once along a wide Entrance; who has an Edge Preference is
     // decided as they arrive, so the Set need be no longer than that.
     const shareWithPreference = (share: number) => {
-      const attendees = settledCrowd(edgeVenue(share, { capacity: 100, arrivalInterval: 0.1, setLength: 12 }));
+      const attendees = settledCrowd(edgeVenue(share, { capacity: 100, arrivalWindow: 10, setLength: 12 }));
       expect(attendees).toHaveLength(100);
       return attendees.filter((attendee) => attendee.edgePreference).length / attendees.length;
     };
@@ -1112,7 +1186,7 @@ describe("Edge Preference", () => {
 
   it("gives Edge Preference independently of Eagerness", () => {
     // Several seeds' Crowds together, so one Crowd's luck of the draw cannot decide it.
-    const venue = edgeVenue(0.5, { capacity: 100, arrivalInterval: 0.1, setLength: 12 });
+    const venue = edgeVenue(0.5, { capacity: 100, arrivalWindow: 10, setLength: 12 });
     const attendees = [1, 2, 3, 4].flatMap((seed) => settledCrowd(venue, seed));
     const averageEagerness = (group: typeof attendees) =>
       group.reduce((sum, attendee) => sum + attendee.eagerness, 0) / group.length;
@@ -1125,7 +1199,7 @@ describe("Edge Preference", () => {
   it("gives about 1 in 20 Attendees an Edge Preference at the club Venue's share", () => {
     expect(clubVenue.edgePreferenceShare).toBe(0.05);
     // Several seeds' Crowds together, so one Crowd's luck of the draw cannot decide it.
-    const venue = edgeVenue(clubVenue.edgePreferenceShare, { capacity: 100, arrivalInterval: 0.1, setLength: 12 });
+    const venue = edgeVenue(clubVenue.edgePreferenceShare, { capacity: 100, arrivalWindow: 10, setLength: 12 });
     const attendees = [1, 2, 3, 4, 5].flatMap((seed) => settledCrowd(venue, seed));
     const share = attendees.filter((attendee) => attendee.edgePreference).length / attendees.length;
 
@@ -1184,7 +1258,7 @@ describe("Edge Preference", () => {
     // have to drop back along the wall.
     const venue = frontZoneVenue(1, {
       capacity: 6,
-      arrivalInterval: 3,
+      arrivalWindow: 18,
       edgeBandColumns: 1,
       eagerness: eagerness({ patience: patience(5), crowdAversion: { least: 5, most: 5 } }),
     });
@@ -1208,7 +1282,7 @@ describe("Edge Preference", () => {
     const fullRate = 3;
     const venue = frontZoneVenue(1, {
       capacity: 6,
-      arrivalInterval: 3,
+      arrivalWindow: 18,
       edgeBandColumns: 1,
       eagerness: eagerness({ patience: patience(5), crowdAversion: { least: 5, most: 5 } }),
       enjoyment: { fullRate, fadeRows: 4, furthestBehindFraction: 0.2, inCrushFraction: 1 },
@@ -1233,7 +1307,7 @@ describe("Edge Preference", () => {
     // so much that, left to it, they would rather stand in the open further back.
     const venue = frontZoneVenue(1, {
       capacity: 40,
-      arrivalInterval: 0.3,
+      arrivalWindow: 12,
       setLength: 30,
       eagerness: eagerness({ patience: patience(3), crowdAversion: { least: 4, most: 4 } }),
     });
@@ -1253,7 +1327,7 @@ describe("Edge Preference", () => {
   });
 
   it("gives the same Attendees an Edge Preference, and plays out the same way, every time for a seed", () => {
-    const venue = edgeVenue(0.5, { capacity: 30, arrivalInterval: 0.3, setLength: 20 });
+    const venue = edgeVenue(0.5, { capacity: 30, arrivalWindow: 9, setLength: 20 });
     const preferences = (seed: number) => settledCrowd(venue, seed).map((attendee) => attendee.edgePreference);
 
     expect(preferences(SEED)).toEqual(preferences(SEED));
@@ -1269,7 +1343,7 @@ function deepCrowdVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfi
     stage: { column: 0, row: 0, columns: 6, rows: 2 },
     entrance: { column: 3, row: 15, columns: 1 },
     capacity: 70,
-    arrivalInterval: 0.1,
+    arrivalWindow: 7,
     ...overrides,
   });
 }
@@ -1288,7 +1362,7 @@ describe("pressure and Density", () => {
       stage: { column: 0, row: 0, columns: 4, rows: 2 },
       entrance: { column: 2, row: 11, columns: 1 },
       capacity: 30,
-      arrivalInterval: 0.2,
+      arrivalWindow: 6,
     });
     const gig = createGig(venue, SEED);
     expect(gig.snapshot().density).toHaveLength(12);
@@ -1337,7 +1411,7 @@ describe("pressure and Density", () => {
   });
 
   it("builds no Density in a Crowd where everyone has Settled and nobody is pushing", () => {
-    const gig = createGig(deepCrowdVenue({ capacity: 40, arrivalInterval: 0.4, eagerness: eagerness({ patience: patience(1) }) }), SEED);
+    const gig = createGig(deepCrowdVenue({ capacity: 40, arrivalWindow: 16, eagerness: eagerness({ patience: patience(1) }) }), SEED);
     gig.openDoors();
 
     let everyoneSettled = false;
@@ -1494,7 +1568,7 @@ describe("Enjoyment and Score", () => {
         floor: { columns: 10, rows: 20 },
         entrance: { column: 5, row: 19, columns: 1 },
         capacity: 180,
-        arrivalInterval: 0.2,
+        arrivalWindow: 36,
         setLength: 120,
         eagerness: eagerness({ patience: patience(1) }),
         frontZoneRows,
@@ -1598,7 +1672,7 @@ describe("determinism", () => {
     const venue = smallVenue({
       entrance: { column: 2, row: 11, columns: 6 },
       capacity: 40,
-      arrivalInterval: 0.2,
+      arrivalWindow: 8,
       setLength: 30,
       barrierAllowance: 2,
     });
@@ -1633,8 +1707,6 @@ describe("performance", () => {
   it("simulates a whole Set on the club Venue with 500 Attendees in a small share of the Set's length", () => {
     const venue: VenueConfiguration = {
       ...clubVenue,
-      capacity: 500,
-      arrivalInterval: 0.1,
       // Never Shut down, so the whole Set is played however packed the Crowd gets.
       maxSeverity: Infinity,
     };
@@ -1652,7 +1724,7 @@ describe("performance", () => {
   }, 120_000);
 
   it("plays a 500-Attendee Set on the club Venue out identically after a Retry", () => {
-    const venue: VenueConfiguration = { ...clubVenue, capacity: 500, arrivalInterval: 0.1, maxSeverity: Infinity };
+    const venue: VenueConfiguration = { ...clubVenue, maxSeverity: Infinity };
     const gig = createGig(venue, SEED);
     for (const column of [6, 12, 18]) gig.placeBarrier({ column, row: 8 });
     /** Plays the Set through, keeping a snapshot every second of it. */
@@ -1685,7 +1757,7 @@ function wideVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigurat
     stage: { column: 0, row: 0, columns: 16, rows: 2 },
     entrance: { column: 8, row: 15, columns: 1 },
     capacity: 150,
-    arrivalInterval: 0.1,
+    arrivalWindow: 15,
     setLength: 90,
     barrierAllowance: 12,
     // Minding a packed Spot just enough to spread along the Stage.
@@ -1822,7 +1894,7 @@ describe("retry and reset", () => {
   });
 
   it("brings the same Crowd in through a wide Entrance in the same way after a retry or reset", () => {
-    const venue = smallVenue({ entrance: { column: 1, row: 11, columns: 8 }, capacity: 20, arrivalInterval: 0.2, setLength: 5 });
+    const venue = smallVenue({ entrance: { column: 1, row: 11, columns: 8 }, capacity: 20, arrivalWindow: 4, setLength: 5 });
     const played = () => {
       const gig = createGig(venue, SEED);
       gig.openDoors();

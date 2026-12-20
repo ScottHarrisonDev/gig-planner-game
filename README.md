@@ -55,7 +55,7 @@ This phase is about setting up the project, getting a core "happy flow" without 
 1. Get a basic scene with a rectangular Stage at the top of the screen
 2. Get some Attendees visiting the Gig:
     1. All Attendees walk at a linear pace
-    2. Attendees enter through the Entrance at a linear time interval until Capacity is reached
+    2. Attendees enter through the Entrance in a rush that thins out over the arrival window until Capacity is reached
     3. Attendees all want to move as close as they can to the Stage
     4. Attendees will stop before they collide with the Stage
     5. Attendees are soft circles: they don't pass through each other, but they compress under pressure (see [ADR-0001](docs/adr/0001-hybrid-spatial-model.md))

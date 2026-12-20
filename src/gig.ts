@@ -42,8 +42,12 @@ export interface VenueConfiguration {
   readonly entrance: CellSpan;
   /** The total number of Attendees who will arrive during the Gig. */
   readonly capacity: number;
-  /** Seconds between one Attendee arriving and the next. */
-  readonly arrivalInterval: number;
+  /**
+   * Seconds over which the Attendees arrive, from the Entrance opening: everyone is due
+   * by its end. They arrive in a rush that thins out, the arrival rate falling evenly
+   * from its peak to zero over the window.
+   */
+  readonly arrivalWindow: number;
   /** Length of the Set in seconds. */
   readonly setLength: number;
   /** Base walking speed of an Attendee, in cells per second, which their Eagerness scales. */
@@ -553,7 +557,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   function admitArrivals(): void {
     while (
       attendees.length < venue.capacity &&
-      attendees.length * venue.arrivalInterval <= setElapsed + TIME_EPSILON
+      arrivalTime(attendees.length) <= setElapsed + TIME_EPSILON
     ) {
       const arrival = findRoomAtEntrance();
       if (!arrival) return;
@@ -579,6 +583,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       });
       crowd.place(attendees.length - 1, arrival);
     }
+  }
+
+  /**
+   * When the nth Attendee (counting from 0) of a Capacity of N is due:
+   * `window × (1 − √(1 − n/N))`, so the rate falls evenly from its peak to zero.
+   */
+  function arrivalTime(n: number): number {
+    return venue.arrivalWindow * (1 - Math.sqrt(1 - n / venue.capacity));
   }
 
   /** A new Attendee's Eagerness: the average of the configured number of random draws. */
