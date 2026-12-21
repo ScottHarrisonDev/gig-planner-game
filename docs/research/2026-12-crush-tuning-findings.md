@@ -1,0 +1,89 @@
+# Crush tuning findings (issue #27)
+
+Written 2026-12-21 after about 2 hours of simulation experiments for #27 ("Tuning: real Crush risk", parent spec #20). **Read this before you tune the club Venue, change push, Barriers or Spot choice, or write difficulty tests.**
+
+## Bottom line
+
+Tuning values alone **cannot** meet #27's acceptance criteria with the mechanics as of commit `56ee2c7`. Under no setting tried did 7 Barriers reliably beat 3. Changing the mechanics is a design decision for the user, and none has been chosen yet. #27 is still open.
+
+## Why Barriers don't help (root cause)
+
+1. **Push is conserved and always lands somewhere.** Every Attendee who hasn't Settled pushes with 1 unit. The Stage and Barriers both absorb push, and absorbed push squashes whoever is pressed against them (ADR-0002, ADR-0003). So a Barrier inside the Crowd is just another surface to be crushed against. Density maps show the Crushes moving to the backs of Barrier lines.
+2. **Gaps funnel push.** People heading for a gap push towards it, and streams meeting from both sides count as head-on (`push.ts`: `headOn` is true whenever the other Attendee's heading has any component towards you). The gap column carries the push of the whole region behind it. Pens near the Stage (Barrier rows at rows 4–8 with gaps) were consistently the **worst** layouts: worse than an empty Floor.
+3. **The Crowd always packs to about 4 Attendees per cell** (`maxCompression` 0.3, weak `crowdAversion`), in a band about 5–7 rows deep in front of the Stage, whatever the layout. With 4 per cell, Density crosses 1.6 at an average compression of only 0.4.
+4. **The amount of pushing doesn't depend on the layout.** It is roughly the arrival rate × (walk time + patience). At the arrival peak (500 over 60s gives a peak of about 16.7/s) about 200–270 Attendees are still walking, and therefore pushing, at t=20–30s. Patience only drains while blocked and never resets.
+5. **The pockets beside the Stage are the worst spots.** The Floor cells at columns 0–3 and 20–23, rows 0–3, are next to the Stage's sides, so they count as "near the Stage". Attendees push sideways into the Stage's side there and give the longest Crushes. **Two Barriers at row 2 centred on columns 2 and 21** (cells 1–3 and 20–22) were the only reliably helpful placement. At stiffness 15 they cut the worst Severity from about 11–15s to 3–6s.
+6. **Results are very seed-sensitive.** Nearby small Crushes merge and the worst Severity carries on (`trackCrushes`). So "maximum Severity" acts like "how long any front cell stays over the threshold". The same layout can range from 5s to 30s across seeds, which makes "every seed" criteria fragile.
+
+## Baseline (club Venue as committed, step 1/60, seeds 1–5)
+
+All layouts ended in a Shutdown at about 26–30s. With `maxSeverity` set to infinity, the worst Crush lasted about 38–52s for the empty layout, 3-Barrier layouts and 7-Barrier layouts alike. Peak Density was about 3.7–4.7 everywhere.
+
+## Experiments and results
+
+"max" means the worst Crush's Severity in seconds, with `maxSeverity` set very high so the whole Set plays out. Stiffness is `crowdStiffness`; the threshold is `densityThreshold`, 1.6 unless stated.
+
+| Change tried | Result |
+|---|---|
+| `crowdStiffness` 15 | Empty 11–15. Most Crushes were in the pockets. Barrier layouts were no better than empty. |
+| `crowdStiffness` 30 | Almost no Crushes for any layout (empty 0–0.9). |
+| `crowdStiffness` 9 / 11 | Empty 19–40. 3-Barrier and 7-Barrier layouts overlapped completely (about 3–34). |
+| Patience 4–12s, stiffness 11–15 | Everything got milder. No separation between 3 and 7. |
+| Patience 2–6s, stiffness 3; patience 3–8s, stiffness 5 | Empty 17–35. 7-Barrier layouts were no better and often worse. |
+| `crowdAversion` least 1.5, most 0.3 (stiffness 8) | The empty layout beat most Barrier layouts. |
+| `maxCompression` 0.15, threshold 1.2 (stiffness 8) | All layouts 26–46. No separation. |
+| Stiffness 20, threshold 1.2 / 0.9 | Pockets sealed: 4–10. Pen grids 13–40: **worse** than just sealing the pockets. |
+| Random search: 277 random 7-Barrier layouts (stiffness 9, Shutdown at 7s, seeds 1–5) | 0 passed. 276 failed on seed 1. |
+| Hill-climb: 8 parallel climbs × 25 min (stiffness 20, threshold 0.9, seeds 1–2) | Best ≈ 9.6s, the same as the 2 pocket Barriers alone (9–10s). Climbs that didn't start with the pockets sealed stayed at the 20s cap. |
+
+### Throwaway mechanic prototypes (all reverted)
+
+| Prototype | Result |
+|---|---|
+| Push into a Barrier is lost, like a side wall (only the Stage squashes) | Lines further back improved (10–22 against empty 27–40 at stiffness 8), but 3 Barriers (11–15) were as good as 7. Pens near the Stage still about 45–55, because gaps funnel push. |
+| Strict head-on (only for headings more than ~135° apart) | Everything got **worse**, because more push gets through to the Stage. |
+| Front-and-centre preference: Spot cost + w × distance from the Stage's centre column (w 0.3, 0.7) | Every layout became one continuous ~45–55s Crush. |
+| Attendees blocked while touching a Barrier Settle at once ("the rail") | No consistent gain. Some seeds got worse with the pockets sealed. |
+| Hard packing limit on Spots, scaled by Eagerness | Stopped unfinished. Not measured. |
+
+## Layout vocabulary used
+
+Club Venue: Floor 24 × 30, Stage at columns 4–19 and rows 0–2, Entrance at columns 5–18 on row 29. Barriers are given by their centre cell `{column, row}` and are 3 wide.
+
+- **pockB**, sealing the pockets: `{2,2}`, `{21,2}`
+- **T3**: pockB + `{12,15}`. **T1**: pockB + `{12,5}`. **T2**: pockB + `{12,8}`
+- **F3**, a pen near the Stage: pockB + `{6,4} {12,4} {18,4} {9,7} {15,7}`
+- **B15**, a line further back: pockB + `{4,15} {9,15} {14,15} {19,15} {12,10}`
+- **G7**, a staggered grid: `{5,5} {11,5} {17,5} {2,8} {8,8} {14,8} {20,8}`. Its gaps at row 8 feed straight into the backs of the row-5 Barriers, which crushes people there.
+
+## Practical notes for running experiments
+
+- A full 90s Set with 500 Attendees at a step of 1/60 takes about 8–10s of CPU. Calling `gig.snapshot()` every step makes it several times slower (it rebuilds Density), so sample it every 30 steps.
+- Run one vitest process per job in parallel (8 cores ≈ 8× faster). Write results with `appendFileSync`, because vitest swallows `console.log` from passing tests by default.
+- Put throwaway harness tests in `src/` (vitest only includes `src/**/*.test.ts`), driven by env vars, and **delete them before committing**. Env-var hacks in `gig.ts` break `tsc`, because the project has no Node types.
+- Use `maxSeverity: 1e9` to measure how long the worst Crush runs, instead of just Shutdown or Complete. To see *where* a Crush is, collect each Crush's cells every step: once a Crush dies down, its `cells` in the final snapshot is empty.
+
+The core of the harness (each layout × seed, with the worst Severity and peak Density):
+
+```ts
+const venue = { ...clubVenue, ...overrides, maxSeverity: 1e9 };
+const gig = createGig(venue, seed);
+for (const c of cells) gig.placeBarrier(c);
+gig.openDoors();
+let peak = 0, steps = 0;
+while (gig.snapshot().phase === "Running") {
+  gig.step(1 / 60);
+  if (++steps % 30 === 0) for (const row of gig.snapshot().density) for (const d of row) peak = Math.max(peak, d);
+}
+const worst = Math.max(0, ...gig.snapshot().crushes.map((c) => c.severity));
+```
+
+## Suggested mechanic directions (given to the user; none chosen yet)
+
+1. **Fixed-capacity sections.** An area closed off by Barriers holds a set number of people. Once it's full, newcomers Settle outside it without pushing. Barriers then control how many reach the front.
+2. **Crushes from bottlenecks and surges** (flow converging, fast streams hitting a standing Crowd) rather than standing pressure, so Barriers split and slow streams.
+3. **Barriers take the load.** Absorbed push doesn't count towards a Crush, but pinned people lose Enjoyment and add to a slower strain Severity. This only partly worked when prototyped (see above), so it needs idea 1 or 2 alongside it.
+4. **A hotspot the player can see** (a centre preference or surges from the Act), made weaker than the prototype above or paired with idea 1.
+5. **Simpler, more predictable scoring.** Severity grows with how far over the limit a Crush is; nearby Crushes stop merging into the worst one; a total "Crush budget" for Shutdown. Also decide whether the pockets beside the Stage should be Floor at all.
+
+Recommended: 1 with 5.
