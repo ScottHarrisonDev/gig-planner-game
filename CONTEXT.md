@@ -15,14 +15,14 @@ The band or artist performing at a Gig.
 _Avoid_: Band, artist, musician
 
 **Venue**:
-The whole map of a Gig, made up of the Stage, the Floor and the Entrance.
+The whole map of a Gig, made up of the Stage, the Floor and the Entrance. The area beside the Stage, level with it, is part of neither the Stage nor the Floor: nobody may go there.
 _Avoid_: Map, arena
 
 **Stage**:
-The area at the top of the Venue where the Act performs; Attendees may not enter it.
+The area at the top of the Venue where the Act performs; Attendees may not enter it. The nearest anyone gets to it is the row of Floor in front of it.
 
 **Floor**:
-The part of the Venue where Attendees can walk and stand.
+The part of the Venue where Attendees can walk and stand: everything from the row in front of the Stage back to the Entrance. The area beside the Stage is not Floor: Attendees cannot walk, stand or be pushed into it, no Barrier may go on it, and push pressed into it is lost, as into a side wall.
 _Avoid_: Venue floor, pit
 
 **Entrance**:
@@ -51,7 +51,7 @@ _Avoid_: Aggression
 A trait a small share of Attendees have (about 1 in 20) of wanting to watch from beside a side wall of the Venue, within the Front Zone, rather than pressing in at the front. They want the spot by a wall nearest the Stage and slide back along the wall as it fills, but never behind the Front Zone. It is independent of Eagerness.
 
 **Front Zone**:
-The part of the Floor nearest the Stage: its front 30% of rows. It is where every Attendee wants to be.
+The part of the Floor nearest the Stage: the front 30% of the Venue's rows, counted from the top of the Venue, so its first row of Floor is the row in front of the Stage. It is where every Attendee wants to be.
 
 **Spot**:
 The place on the Floor an Attendee is currently heading for: the most appealing open space they can reach, given how near the Stage it is, how packed it is, how much their Eagerness minds a packed area, and their Edge Preference. They choose it again when it stops being a good choice.
@@ -70,7 +70,7 @@ The total number of Attendees who will arrive during a Gig. They arrive in a rus
 The fixed length of time the Act performs. It starts when the Entrance opens, and reaching its end without a Shutdown completes the Gig.
 
 **Compression**:
-How hard one Attendee is being squashed by the push of the Crowd, from none rising towards fully squashed. Each Attendee who has not Settled pushes the way they are walking, and the push passes on through everyone they touch that way. Only push that the Stage or a Barrier absorbs, or that meets push coming the other way, squashes anyone: push pressed into a side wall or open space does not.
+How hard one Attendee is being squashed by the push of the Crowd, from none rising towards fully squashed. Each Attendee who has not Settled pushes the way they are walking, and the push passes on through everyone they touch that way. Only push that the Stage or a Barrier absorbs, or that meets push coming the other way, squashes anyone: push pressed into a side wall, the area beside the Stage or open space does not.
 _Avoid_: Squish, overlap
 
 **Density**:

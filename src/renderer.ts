@@ -1,5 +1,6 @@
 import p5 from "p5";
 import {
+  areaBesideStage,
   barrierCellsAt,
   type BarrierSnapshot,
   type Cell,
@@ -117,6 +118,7 @@ export function renderGig(
       if (snapshot.phase !== "Planning") message = "";
       p.background(17);
       drawFloor(p, venue, snapshot);
+      drawAreaBesideStage(p, venue);
       drawStage(p, venue);
       drawEntrance(p, venue);
       drawBarriers(p, snapshot);
@@ -325,6 +327,19 @@ function drawFloor(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): voi
   }
   for (let row = 0; row <= rows; row++) {
     p.line(0, row * CELL_SIZE, columns * CELL_SIZE, row * CELL_SIZE);
+  }
+}
+
+/**
+ * Draws the area beside the Stage as outside the Floor, like the dark beyond the Venue's
+ * walls, with a wall line along its edge, so the player sees nobody may stand there.
+ */
+function drawAreaBesideStage(p: p5, venue: VenueConfiguration): void {
+  p.fill(17);
+  p.stroke(90, 90, 104);
+  p.strokeWeight(2);
+  for (const { column, row, columns, rows } of areaBesideStage(venue)) {
+    p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, rows * CELL_SIZE);
   }
 }
 

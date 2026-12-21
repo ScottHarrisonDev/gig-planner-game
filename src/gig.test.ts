@@ -1942,3 +1942,109 @@ describe("the club Venue", () => {
     expect(clubVenue.frontZoneRows).toBe(0.3 * clubVenue.floor.rows);
   });
 });
+
+describe("the area beside the Stage", () => {
+  /** The club Venue's area beside the Stage: rows 0–2, columns 0–3 and 20–23. */
+  const besideClubStage = (cell: Cell) => cell.row < 3 && (cell.column < 4 || cell.column >= 20);
+
+  it("is off-limits on the club Venue: no Attendee ever stands there or chooses a Spot there, over several seeds", () => {
+    for (const seed of [1, 2, 3]) {
+      const gig = createGig({ ...clubVenue, maxSeverity: 1e9 }, seed);
+      gig.openDoors();
+      // 30s at 1/30 s: through the rush of arrivals, when the Crowd packs in hardest.
+      for (let step = 1; step <= 900; step++) {
+        gig.step(1 / 30);
+        if (step % 30 !== 0) continue;
+        for (const attendee of gig.snapshot().attendees) {
+          const { x, y } = attendee.position;
+          expect(besideClubStage({ column: Math.floor(x), row: Math.floor(y) })).toBe(false);
+          // Not even partly in it: kept a radius clear of it, as of the Stage.
+          for (const area of [
+            { column: 0, row: 0, columns: 4, rows: 3 },
+            { column: 20, row: 0, columns: 4, rows: 3 },
+          ]) {
+            expect(distanceToRegion(attendee.position, area)).toBeGreaterThanOrEqual(clubVenue.attendeeRadius - 1e-9);
+          }
+          if (attendee.spot) expect(besideClubStage(attendee.spot)).toBe(false);
+        }
+      }
+      expect(gig.snapshot().attendees.length).toBeGreaterThan(300);
+    }
+  });
+
+  it("refuses a Barrier that would cover any cell beside the Stage", () => {
+    const gig = createGig(clubVenue, SEED);
+
+    for (const cell of [
+      { column: 2, row: 2 },
+      { column: 21, row: 2 },
+      { column: 1, row: 0 },
+      { column: 22, row: 1 },
+    ]) {
+      expect(gig.canPlaceBarrier(cell)).toEqual({ accepted: false, reason: "out-of-bounds" });
+    }
+    expect(gig.placeBarrier({ column: 2, row: 3 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 21, row: 3 })).toEqual({ accepted: true });
+  });
+
+  it("is not a way to the front: Barriers covering the whole row in front of the Stage cut the Entrance off", () => {
+    // The Stage covers columns 2–7 of rows 0–1, with the area beside it at columns 0–1 and 8–9.
+    const gig = createGig(
+      smallVenue({ stage: { column: 2, row: 0, columns: 6, rows: 2 }, barrierAllowance: 3 }), SEED
+    );
+
+    expect(gig.placeBarrier({ column: 3, row: 2 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 6, row: 2 })).toEqual({ accepted: false, reason: "seals-entrance" });
+  });
+
+  it("routes Attendees round Barriers without cutting through the area beside the Stage", () => {
+    // The Stage covers columns 3–6 of rows 0–1. A Barrier in front of each side of it leaves
+    // a way to the front only through the middle, and beside the Stage is no short cut.
+    const venue = smallVenue({
+      stage: { column: 3, row: 0, columns: 4, rows: 2 },
+      entrance: { column: 1, row: 11, columns: 1 },
+      capacity: 6,
+      arrivalWindow: 3,
+      barrierAllowance: 3,
+      eagerness: eagerness({ crowdAversion: { least: 0.5, most: 0.5 } }),
+    });
+    const gig = createGig(venue, SEED);
+    expect(gig.placeBarrier({ column: 2, row: 3 })).toEqual({ accepted: true });
+    expect(gig.placeBarrier({ column: 7, row: 3 })).toEqual({ accepted: true });
+    gig.openDoors();
+
+    for (let i = 0; i < 300; i++) {
+      gig.step(0.1);
+      for (const attendee of gig.snapshot().attendees) expect(attendee.position.y).toBeGreaterThanOrEqual(2 + 0.4 - 1e-9);
+    }
+    const { attendees } = gig.snapshot();
+    expect(attendees).toHaveLength(6);
+    for (const attendee of attendees) expect(attendee.spot!.row).toBeGreaterThanOrEqual(2);
+  });
+
+  /** The Spot the club Venue's only Attendee, who has an Edge Preference, first chooses. */
+  function firstEdgeSpot(seed: number, overrides: Partial<VenueConfiguration> = {}): Cell | null | undefined {
+    const gig = createGig({ ...clubVenue, capacity: 1, edgePreferenceShare: 1, ...overrides }, seed);
+    gig.openDoors();
+    gig.step(1 / 30);
+    const [attendee] = gig.snapshot().attendees;
+    expect(attendee?.edgePreference).toBe(true);
+    return attendee?.spot;
+  }
+
+  it("gives an Edge Preference Attendee their best Spot by a side wall in the row in front of the Stage", () => {
+    for (const seed of [1, 2, 3, 4]) {
+      // The club Venue's own band, two columns in from each side wall.
+      expect([{ column: 1, row: 3 }, { column: 22, row: 3 }]).toContainEqual(firstEdgeSpot(seed));
+    }
+  });
+
+  it("never gives an Edge Preference Attendee a Spot beside the Stage, even with a band reaching up to it", () => {
+    for (const seed of [1, 2, 3, 4]) {
+      // A wall band four columns wide reaches right up to the sides of the Stage, where the
+      // nearest cells to it would be beside the Stage if they were Floor.
+      // The cell in front of the Stage's corner, in the row in front of it, on either side.
+      expect([{ column: 3, row: 3 }, { column: 20, row: 3 }]).toContainEqual(firstEdgeSpot(seed, { edgeBandColumns: 4 }));
+    }
+  });
+});

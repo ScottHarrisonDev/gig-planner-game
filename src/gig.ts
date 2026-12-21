@@ -32,7 +32,10 @@ export interface CellSpan {
 }
 
 export interface VenueConfiguration {
-  /** Size of the Venue's grid. The Floor is every cell that is not part of the Stage. */
+  /**
+   * Size of the Venue's grid. The Floor is every cell from the row in front of the Stage
+   * down: the Stage, and the area beside it (see `areaBesideStage`), are not Floor.
+   */
   readonly floor: { readonly columns: number; readonly rows: number };
   readonly stage: CellRegion;
   /**
@@ -87,8 +90,8 @@ export interface VenueConfiguration {
   readonly edgeBandColumns: number;
   /**
    * How many rows deep the Front Zone is: the part of the Floor nearest the Stage, counted
-   * from the top of the Venue, so it takes in the Floor beside the Stage too. It is where
-   * every Attendee wants to be.
+   * from the top of the Venue, so its first row of Floor is the row in front of the Stage.
+   * It is where every Attendee wants to be.
    */
   readonly frontZoneRows: number;
   /**
@@ -225,7 +228,7 @@ export type PlanningRefusal =
   | "no-barriers-left"
   /** One of the Barrier's cells already holds a Barrier, or is part of the Entrance. */
   | "cell-occupied"
-  /** One of the Barrier's cells is not on the Floor: it is outside the Venue or part of the Stage. */
+  /** One of the Barrier's cells is not on the Floor: it is outside the Venue, part of the Stage or beside it. */
   | "out-of-bounds"
   /** There is no Barrier on the cell to remove. */
   | "no-barrier"
@@ -464,6 +467,14 @@ interface Walk {
  * and Barrier layout always play out the same way, including after a retry or reset.
  */
 export function createGig(venue: VenueConfiguration, seed: number): Gig {
+  /** The row in front of the Stage: the Floor's top row, and the nearest anyone gets to the Stage. */
+  const floorTop = firstFloorRow(venue);
+  /**
+   * Everything above the Floor, from the top of the Venue to the front of the Stage: the
+   * Stage and the area beside it. Attendees cannot enter any of it. Taken as one region,
+   * an Attendee pressed into it always steps straight back out onto the Floor.
+   */
+  const aboveFloor: CellRegion = { column: 0, row: 0, columns: venue.floor.columns, rows: floorTop };
   /** The centre cell of every Barrier placed, keyed by `cellKey`. */
   const barriers = new Map<string, Cell>();
   const attendees: Attendee[] = [];
@@ -471,8 +482,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   // both now and on a retry or reset, so nothing from one Set carries into the next.
   let phase!: Phase;
   let setElapsed!: number;
-  /** Everything Attendees cannot enter: the Stage and, once the doors open, every Barrier. */
-  let obstacles!: CellRegion[];
+  /**
+   * Everything that absorbs push: the Stage and, once the doors open, every Barrier. The
+   * area beside the Stage does not: push pressed into it is lost, as into a side wall.
+   */
+  let pushAbsorbers!: CellRegion[];
+  /** The region each Barrier covers, once the doors open: Attendees cannot enter them. */
+  let barrierRegions!: CellRegion[];
   /**
    * The way to the front of the Floor around the Barriers. It is worked out for the
    * layout at the start of the Planning Phase, and again for the final layout when it ends.
@@ -529,7 +545,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     phase = "Planning";
     setElapsed = 0;
     attendees.length = 0;
-    obstacles = [venue.stage];
+    pushAbsorbers = [venue.stage];
+    barrierRegions = [];
     flowField = flowFieldAround(barriers.values());
     crushes = [];
     nextCrushId = 0;
@@ -774,9 +791,9 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * Moves an Attendee back inside the Venue and out of any solid obstacle (the Stage or
-   * a Barrier) that walking or a push has put them into. Stepping out of one obstacle
-   * can put them into a neighbouring one, so this repeats until they are clear.
+   * Moves an Attendee back inside the Venue and out of anything solid (the Stage and the
+   * area beside it, or a Barrier) that walking or a push has put them into. Stepping out
+   * of one can put them into a neighbouring one, so this repeats until they are clear.
    */
   function keepOnFloor(attendee: Attendee): void {
     const { attendeeRadius: radius, floor } = venue;
@@ -785,7 +802,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
     for (let pass = 0; pass < MAX_OBSTACLE_PASSES; pass++) {
       let moved = false;
-      for (const obstacle of obstacles) moved = stepOutOf(attendee, obstacle) || moved;
+      for (const solid of [aboveFloor, ...barrierRegions]) moved = stepOutOf(attendee, solid) || moved;
       if (!moved) break;
     }
     // Every move ends here, so this keeps the lookup of who stands where up to date.
@@ -845,7 +862,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       position: { x: attendee.x, y: attendee.y },
       heading: attendee.settled ? null : headingTowardsSpot(attendee, "look").heading,
     }));
-    const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles });
+    const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles: pushAbsorbers });
     attendees.forEach((attendee, index) => {
       attendee.compression = 1 - Math.exp(-push[index]! / venue.crowdStiffness);
     });
@@ -1305,13 +1322,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     return Array.from({ length: columns }, (_, offset) => ({ column: column + offset, row }));
   }
 
-  /** Whether a cell is a whole grid cell inside the Venue and not part of the Stage. */
+  /** Whether a cell is a whole grid cell of the Floor: inside the Venue, and not part of the Stage or beside it. */
   function isFloorCell({ column, row }: Cell): boolean {
-    const { floor, stage } = venue;
-    const inVenue =
+    const { floor } = venue;
+    return (
       Number.isInteger(column) && Number.isInteger(row) &&
-      column >= 0 && column < floor.columns && row >= 0 && row < floor.rows;
-    return inVenue && !regionContains(stage, { column, row });
+      column >= 0 && column < floor.columns && row >= floorTop && row < floor.rows
+    );
   }
 
   /** Whether a Barrier could be placed centred on a cell, and if not, why not. */
@@ -1352,7 +1369,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (phase !== "Planning") return;
       phase = "Running";
       const centres = barrierCentres();
-      obstacles = [venue.stage, ...centres.map(barrierRegionAt)];
+      barrierRegions = centres.map(barrierRegionAt);
+      pushAbsorbers = [venue.stage, ...barrierRegions];
       flowField = flowFieldAround(centres);
       barrierAtCell = [];
       for (const centre of centres) {
@@ -1449,6 +1467,30 @@ export function barrierCellsAt(centre: Cell): Cell[] {
 /** The region a Barrier centred on a cell covers. */
 function barrierRegionAt(centre: Cell): CellRegion {
   return { column: centre.column - (BARRIER_WIDTH - 1) / 2, row: centre.row, columns: BARRIER_WIDTH, rows: 1 };
+}
+
+/**
+ * The row in front of the Stage: the top row of the Floor. Everything above it, the Stage
+ * and the area beside it, is off-limits.
+ */
+function firstFloorRow({ stage }: VenueConfiguration): number {
+  return stage.row + stage.rows;
+}
+
+/**
+ * The area beside the Stage: the cells level with the Stage, at the top of the Venue, on
+ * either side of it. It is not Floor. Nobody may stand in it or place a Barrier on it, and
+ * push pressed into it is lost, as into a side wall. Given as the region left of the Stage
+ * and the region right of it, leaving out either that would be empty.
+ */
+export function areaBesideStage(venue: VenueConfiguration): CellRegion[] {
+  const { stage, floor } = venue;
+  const rows = firstFloorRow(venue);
+  const right = stage.column + stage.columns;
+  return [
+    { column: 0, row: 0, columns: stage.column, rows },
+    { column: right, row: 0, columns: floor.columns - right, rows },
+  ].filter((region) => region.columns > 0 && region.rows > 0);
 }
 
 /** Whether a Gig in this Phase has ended, in a Shutdown or Complete. */
