@@ -107,3 +107,30 @@ Conclusions:
 
 - **The budget measure (5) is worth keeping.** It agrees across seeds far better than the worst-Crush Severity, which swings because of merging. It also ranks layouts sensibly (empty > pockets sealed; pens near the Stage the worst).
 - **The capacity approximation (1) does not work.** A loose limit changes little. A tight limit makes the *empty* layout safe and Barriers make things *worse*, because Barriers are still surfaces to be crushed against and gaps still funnel push. A per-cell limit doesn't give Barriers a role. True capacity would have to count people per *section* (an area enclosed by Barriers, with gaps as controlled entries). It probably also needs push into Barriers to stop counting towards a Crush (idea 3), or Barriers will keep being crush sites. That is a bigger design change and hasn't been tested.
+
+## Follow-up: "Settle near a front" rule (the user's idea) — the first change where Barriers clearly help
+
+**Rule prototyped (reverted):** in `settleWhereSatisfied`, a *blocked* Attendee Settles at once if the Stage, a Barrier or the Venue's top wall lies within N cells straight ahead in their own column (rows `row−1` up to `row−N`). Otherwise patience drains as before. A Barrier becomes a second "front" that people behind it are content to Settle against, so Barriers reduce the amount of pushing.
+
+Club Venue as committed otherwise, 3 seeds. "bud" is the Crush budget, "worst" the longest Crush in seconds. The N = 2 run produced no output and wasn't rerun.
+
+N = 4:
+
+| Layout | Barriers | bud | worst | Enjoyment |
+|---|---|---|---|---|
+| empty | 0 | 146–214 | 30–31 | 31.1k |
+| pockB | 2 | 153–419 | 32–43 | 30.6k |
+| T1 / T3 | 3 | 121–333 | 31–41 | ~30k |
+| row8 (`{6,8} {12,8} {18,8}`) | 3 | 31–41 | 16–24 | 30.8k |
+| F3 / G7p (pens near the Stage) | 7 | 5–28 | 5–21 | ~29k |
+| L6 (pockB + line at row 6) | 7 | 7–196 | 8–39 | ~29k |
+| B15 (pockB + line at row 15) | 7 | 0.1–0.2 | 0 | 26.3k (−15%) |
+
+N = 3: empty bud 133–185; pockB 375–627; T1 536–654; T3 140–397; row8 20–64; F3 68–99; G7p 21–49; L6 21–68; B15 10–259.
+
+Conclusions:
+
+- Barriers now **reduce** pushing. Pens near the Stage went from the worst layouts to among the best, and B15 stopped every Crush.
+- There is a real **safety against Enjoyment trade-off**: B15 is perfectly safe but people Settle far back. That's good for Score-based play.
+- N = 4 separates layouts more reliably than N = 3. Remember a cell holds about 2 rows of people, and with no Barriers the Crowd only fills rows 3–8.
+- Problems: 3 Barriers across row 8 are already fairly safe (this clashes with "3 must fail", so it needs tuning); pocket Barriers are now *worse* than none, because the pockets already count as right at the front; and the worst-Crush Severity still swings between seeds (L6 8–39), so a Crush budget is the better trigger for Shutdown.
