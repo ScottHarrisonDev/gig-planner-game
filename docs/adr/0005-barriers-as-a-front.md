@@ -19,3 +19,7 @@ Making a Barrier a place people are content to stand against, as they are at the
 - The Stage counts as a front too, so the Crowd at the Stage stops pushing sooner than before, and the club Venue needs re-tuning (#32).
 - The area beside the Stage counts as a front for Settling even though push into it is lost (ADR-0004): someone boxed in under it is right at the front and content.
 - In the prototype, with reach 4, 3 Barriers across row 8 were already fairly safe, which clashes with the aim that 3 Barriers fail. Tuning `frontReachRows` is left to #32.
+
+## Update (#32)
+
+Tuning the club Venue settled on `frontReachRows` 2, with `maxSeverity` 30 for the total Severity. With a reach of 2, an empty layout and the tested 3-Barrier layouts (including 3 across row 8) end in a Shutdown, while a line of 7 Barriers across row 10 gets through the Set. Figures are in `docs/research/2026-12-crush-tuning-findings.md`.

@@ -2220,8 +2220,8 @@ describe("the club Venue", () => {
     expect(clubVenue.frontZoneRows).toBe(0.3 * clubVenue.floor.rows);
   });
 
-  it("lets blocked Attendees Settle against a front up to 4 rows ahead", () => {
-    expect(clubVenue.frontReachRows).toBe(4);
+  it("lets blocked Attendees Settle against a front up to 2 rows ahead", () => {
+    expect(clubVenue.frontReachRows).toBe(2);
   });
 });
 

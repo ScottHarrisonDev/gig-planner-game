@@ -134,3 +134,40 @@ Conclusions:
 - There is a real **safety against Enjoyment trade-off**: B15 is perfectly safe but people Settle far back. That's good for Score-based play.
 - N = 4 separates layouts more reliably than N = 3. Remember a cell holds about 2 rows of people, and with no Barriers the Crowd only fills rows 3–8.
 - Problems: 3 Barriers across row 8 are already fairly safe (this clashes with "3 must fail", so it needs tuning); pocket Barriers are now *worse* than none, because the pockets already count as right at the front; and the worst-Crush Severity still swings between seeds (L6 8–39), so a Crush budget is the better trigger for Shutdown.
+
+## Follow-up: final tuning for #32 (after #29, #30, #31)
+
+With the pockets gone, "Settle near a front" in place and Severity counted as total Density over the threshold, only two values needed to change in the club Venue:
+
+- **`frontReachRows` 4 → 2.** At 4, Attendees a long way behind a Barrier or the Stage Settled too, so even 3 Barriers (or none) took the pressure off: 3 across row 8 totalled 18–89, and the empty layout only 39–84. At 2, the Crowd away from any front keeps pushing, and results became much steadier across seeds.
+- **`maxSeverity` 100 → 30.** This is the total Severity of all Crushes.
+
+`crowdStiffness`, `densityThreshold` and patience are unchanged. Reach 3 was also tried. It works with `maxSeverity` about 20, but 3 across row 10 then gets as low as 22, too close to the limit.
+
+Total Severity over the whole Set (`maxSeverity` set very high, step 1/60). Seeds 1–10 unless stated. The layout names in this section are new and don't match the vocabulary above (pockB no longer exists). A line of 6 across a row is `{2,r} {6,r} {10,r} {14,r} {18,r} {22,r}`, which leaves one-column gaps.
+
+| Layout | Barriers | Total Severity, reach 2 | Enjoyment |
+|---|---|---|---|
+| empty | 0 | 320–401 | 29.3–29.6k |
+| 3 across row 5 | 3 | 218–324 | ~30k |
+| 3 across row 6 | 3 | 172–235 (seeds 1–10) | ~30.3k |
+| 3 across row 8 | 3 | 127–229 | ~30.2k |
+| 3 across row 10 | 3 | 89–303 | ~29.7k |
+| T (`{12,5} {5,9} {19,9}`) | 3 | 348–573 | ~29.7k |
+| mid3 (`{9,6} {15,6} {12,10}`) | 3 | 22–120: can survive | ~30.6k |
+| col3 (`{12,4} {12,8} {12,12}`) | 3 | 758–780 (seeds 1–3) | ~28.1k |
+| R10×5: 5 across row 10, 2-column gaps | 5 | 47–107 (seeds 1–3) | ~29.7k |
+| Line of 6 across row 10 | 6 | 1.8–6.5 (seeds 1–3) | ~28.9k |
+| **R10: line of 6 across row 10 + `{12,13}` (recorded)** | 7 | **0.8–4.9** | 26.2–26.9k |
+| R8: line of 6 across row 8 + `{12,11}` | 7 | 4.9–18.3 | 28.9–29.8k |
+| R15: line of 6 across row 15 + `{12,11}` | 7 | 0.6–8.6 | 23.0–25.4k |
+| Pens near the Stage: `{6,4} {12,4} {18,4} {9,7} {15,7} {3,10} {21,10}`; G7 as above; line of 6 across row 6 + `{12,9}`; `{6,5} {12,5} {18,5} {3,9} {9,9} {15,9} {21,9}` | 7 | 63–211 (seeds 1–3) | 29–30.5k |
+
+With `maxSeverity` 30:
+
+- Every layout with 3 Barriers or fewer ends in a Shutdown, except some mid3 seeds. The worst is still about 3× the limit.
+- The recorded R10 completes with about 6× headroom, and R8 with less. R8 Scores best of the safe layouts, so it is the skilled player's choice.
+- **Safety against Enjoyment:** R15 is about as safe as R10 but Settles the Crowd far back. It earns about 8% less Enjoyment and a lower Score on every seed, so the safest layout isn't the best Score.
+- Pens of 7 near the Stage still fail: the Barriers have to sit far enough back to give a real front. A plain line of 6 already gets through, which matches "roughly 7" being the least that works.
+
+The difficulty tests (`src/difficulty.test.ts`) check these targets on the club Venue over seeds 1–4: empty and four 3-Barrier layouts end in a Shutdown, R10 completes, and R15 Scores below R10. The file is slow (about a minute and a half), because each Set is simulated at 1/60.

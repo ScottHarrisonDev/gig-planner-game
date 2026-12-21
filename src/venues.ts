@@ -23,10 +23,12 @@ export const clubVenue: VenueConfiguration = {
   edgePreferenceShare: 0.05,
   edgeBandColumns: 2,
   frontZoneRows: 9,
-  frontReachRows: 4,
+  frontReachRows: 2,
   densityThreshold: 1.6,
-  // Provisional: an empty layout reaches a total Severity of about 110–130 over the Set.
-  maxSeverity: 100,
+  // An empty layout reaches a total Severity of about 320–400 over the Set, the
+  // 3-Barrier layouts of the difficulty tests about 90 or more, and the recorded 7-Barrier layout of the difficulty
+  // tests under 5 (seeds 1–10): see docs/research/2026-12-crush-tuning-findings.md.
+  maxSeverity: 30,
   enjoyment: { fullRate: 1, fadeRows: 8, furthestBehindFraction: 0.2, inCrushFraction: 0.25 },
   penaltyPerSeverity: 150,
 };
