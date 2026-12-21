@@ -40,7 +40,7 @@ All the Attendees on the Floor, taken together.
 _Avoid_: Audience, people
 
 **Settled**:
-The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, or when they have been blocked for longer than their Eagerness will put up with. An Attendee held up by someone in front who is not moving (Settled, or stuck themselves) steps round them if there is open space beside or diagonally ahead; only being boxed in with no way round counts as blocked.
+The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, when they are blocked with a front just ahead of them (the Stage, a Barrier, the top wall or the area beside the Stage, within a few rows straight ahead up their column towards the Stage), or when they have been blocked for longer than their Eagerness will put up with. An Attendee held up by someone in front who is not moving (Settled, or stuck themselves) steps round them if there is open space beside or diagonally ahead; only being boxed in with no way round counts as blocked.
 _Avoid_: Stopped, arrived, idle
 
 **Eagerness**:

@@ -24,6 +24,7 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     edgePreferenceShare: 0,
     edgeBandColumns: 2,
     frontZoneRows: 3,
+    frontReachRows: 0, // nobody Settles against a front unless a test says so
     densityThreshold: 1000, // high enough that no Crush forms unless a test lowers it
     maxSeverity: 10,
     enjoyment: { fullRate: 1, fadeRows: 10, furthestBehindFraction: 1, inCrushFraction: 1 },
@@ -669,6 +670,176 @@ describe("Eagerness and Settling", () => {
       expect(attendee.settled).toBe(true);
       expect(attendee.compression).toBeLessThan(0.05);
     }
+  });
+});
+
+describe("Settling against a front", () => {
+  /**
+   * The single-file Venue from "Settles a blocked Attendee…": the first Attendee Settles
+   * at the Stage edge in row 2 and the second is blocked behind them in row 3 from about
+   * 5.27s, with the Stage two rows straight ahead.
+   */
+  function singleFileVenue(frontReachRows: number, patienceSeconds: number): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 1, rows: 12 },
+      stage: { column: 0, row: 0, columns: 1, rows: 2 },
+      entrance: { column: 0, row: 11, columns: 1 },
+      capacity: 2,
+      attendeeSpeed: 2,
+      frontReachRows,
+      eagerness: eagerness({ patience: patience(patienceSeconds) }),
+    });
+  }
+
+  it("Settles a blocked Attendee at once when the Stage is within reach straight ahead", () => {
+    const gig = createGig(singleFileVenue(2, 1000), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 55); // 5.5s: the second just blocked
+    expect(gig.snapshot().attendees.map((attendee) => attendee.settled)).toEqual([true, true]);
+  });
+
+  it("keeps a blocked Attendee with only Floor and other Attendees within reach going until their patience runs out", () => {
+    // Reaching one row, the second sees only the first, Settled in row 2.
+    const gig = createGig(singleFileVenue(1, 2), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 65); // 6.5s: blocked for about 1.2s
+    expect(gig.snapshot().attendees.map((attendee) => attendee.settled)).toEqual([true, false]);
+
+    stepTimes(gig, 15); // 8s: blocked for about 2.7s
+    expect(gig.snapshot().attendees.map((attendee) => attendee.settled)).toEqual([true, true]);
+  });
+
+  it("counts the area beside the Stage as a front", () => {
+    // The Stage covers only column 0. Everyone wants its front cell (0, 2); the second
+    // Attendee is boxed in beside it at (1, 2), under the off-limits area beside the Stage.
+    const venue = (frontReachRows: number) =>
+      smallVenue({
+        floor: { columns: 2, rows: 12 },
+        stage: { column: 0, row: 0, columns: 1, rows: 2 },
+        entrance: { column: 1, row: 11, columns: 1 },
+        capacity: 2,
+        arrivalWindow: 4,
+        attendeeSpeed: 2,
+        frontReachRows,
+      });
+    const settledAfter = (frontReachRows: number) => {
+      const gig = createGig(venue(frontReachRows), SEED);
+      gig.openDoors();
+      stepTimes(gig, 150);
+      return gig.snapshot().attendees.map((attendee) => attendee.settled);
+    };
+
+    expect(settledAfter(1)).toEqual([true, true]);
+    expect(settledAfter(0)).toEqual([true, false]);
+  });
+
+  it("doesn't Settle an Attendee who isn't blocked just because a front is near", () => {
+    // The walk around a line of Barriers from "keeps an Attendee who still has room…",
+    // with the Barriers straight ahead for much of it.
+    const venue = smallVenue({
+      capacity: 1,
+      attendeeSpeed: 2,
+      frontReachRows: 4,
+      eagerness: eagerness({ patience: patience(0.15) }),
+    });
+    const gig = createGig(venue, SEED);
+    for (const column of [2, 5, 8]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
+    gig.openDoors();
+
+    let reachedStageEdge = false;
+    for (let i = 0; i < 200 && !reachedStageEdge; i++) {
+      gig.step(0.1);
+      const [attendee] = gig.snapshot().attendees;
+      reachedStageEdge = distanceToRegion(attendee!.position, venue.stage) < 0.4 + 1e-6;
+      expect(attendee?.settled).toBe(reachedStageEdge);
+    }
+    expect(reachedStageEdge).toBe(true);
+  });
+
+  /**
+   * A Crowd piling up behind a Barrier in the middle of a 7-wide Venue (cells 2–4 of
+   * row 5). Nobody minds a packed Spot, so everyone's Spot is in the front row, and
+   * patience is long enough that nobody Settles from running out of it.
+   */
+  function barrierVenue(frontReachRows: number): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 7, rows: 14 },
+      stage: { column: 0, row: 0, columns: 7, rows: 2 },
+      entrance: { column: 3, row: 13, columns: 1 },
+      capacity: 120, // more than fit in front of the Barrier
+      arrivalWindow: 12,
+      setLength: 40,
+      frontReachRows,
+    });
+  }
+  const BARRIER = { column: 3, row: 5 };
+
+  /**
+   * The cell each Attendee stood in when they Settled, and where those still walking
+   * stand, played out to the end of the Set.
+   */
+  function cellsSettledIn(venue: VenueConfiguration): { settledIn: Cell[]; stillWalking: Cell[] } {
+    const gig = createGig(venue, SEED);
+    gig.placeBarrier(BARRIER);
+    gig.openDoors();
+    const settledIn = new Map<number, Cell>();
+    while (gig.snapshot().phase === "Running") {
+      gig.step(0.1);
+      for (const { id, settled, position } of gig.snapshot().attendees) {
+        if (settled && !settledIn.has(id)) {
+          settledIn.set(id, { column: Math.floor(position.x), row: Math.floor(position.y) });
+        }
+      }
+    }
+    const stillWalking = gig
+      .snapshot()
+      .attendees.filter(({ settled }) => !settled)
+      .map(({ position }) => ({ column: Math.floor(position.x), row: Math.floor(position.y) }));
+    return { settledIn: [...settledIn.values()], stillWalking };
+  }
+
+  it("Settles blocked Attendees against a Barrier within reach, but not one further ahead", () => {
+    const { settledIn, stillWalking } = cellsSettledIn(barrierVenue(2));
+    const behindBarrier = (cell: Cell) => cell.column >= 2 && cell.column <= 4 && cell.row > BARRIER.row;
+
+    // Some Settle in the two rows behind the Barrier…
+    expect(settledIn.filter((cell) => behindBarrier(cell) && cell.row <= BARRIER.row + 2).length).toBeGreaterThan(0);
+    // …and everyone who Settles away from the front row has the Stage or a Barrier within two rows ahead.
+    for (const cell of settledIn.filter(({ row }) => row > 2)) {
+      expect(cell.row <= 3 || (behindBarrier(cell) && cell.row <= BARRIER.row + 2)).toBe(true);
+    }
+    // Some are still stuck behind them at the end, with the Barrier further than two rows ahead.
+    expect(stillWalking.filter((cell) => behindBarrier(cell) && cell.row > BARRIER.row + 2).length).toBeGreaterThan(0);
+  });
+
+  it("Settles nobody away from their Spot against a front when frontReachRows is 0", () => {
+    const { settledIn } = cellsSettledIn(barrierVenue(0));
+
+    expect(settledIn.every(({ row }) => row === 2)).toBe(true);
+  });
+
+  it("plays out the same way every time for a seed, including after a Retry", () => {
+    const venue = barrierVenue(2);
+    const play = (gig: Gig) => {
+      gig.openDoors();
+      const snapshots = [];
+      while (gig.snapshot().phase === "Running") {
+        gig.step(0.1);
+        snapshots.push(gig.snapshot());
+      }
+      return snapshots;
+    };
+    const first = createGig(venue, SEED);
+    const second = createGig(venue, SEED);
+    first.placeBarrier(BARRIER);
+    second.placeBarrier(BARRIER);
+
+    const played = play(first);
+    expect(play(second)).toEqual(played);
+    first.retry();
+    expect(play(first)).toEqual(played);
   });
 });
 
@@ -1940,6 +2111,10 @@ function expectIdenticalGigs(first: Gig, second: Gig): void {
 describe("the club Venue", () => {
   it("has a Front Zone of the front 30% of its rows", () => {
     expect(clubVenue.frontZoneRows).toBe(0.3 * clubVenue.floor.rows);
+  });
+
+  it("lets blocked Attendees Settle against a front up to 4 rows ahead", () => {
+    expect(clubVenue.frontReachRows).toBe(4);
   });
 });
 

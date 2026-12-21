@@ -23,6 +23,7 @@ export const clubVenue: VenueConfiguration = {
   edgePreferenceShare: 0.05,
   edgeBandColumns: 2,
   frontZoneRows: 9,
+  frontReachRows: 4,
   densityThreshold: 1.6,
   maxSeverity: 10,
   enjoyment: { fullRate: 1, fadeRows: 8, furthestBehindFraction: 0.2, inCrushFraction: 0.25 },

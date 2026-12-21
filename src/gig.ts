@@ -95,6 +95,13 @@ export interface VenueConfiguration {
    */
   readonly frontZoneRows: number;
   /**
+   * How many cells straight ahead, up their own column towards the Stage, a blocked
+   * Attendee looks for a front: the Stage, a Barrier, or anywhere else that isn't Floor
+   * (the top wall, or the area beside the Stage). If one is that close they Settle at once
+   * instead of losing patience. 0 means nobody Settles against a front.
+   */
+  readonly frontReachRows: number;
+  /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
    */
@@ -667,7 +674,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /**
    * Settles each Attendee who walked and has reached their Spot. One who is blocked
-   * instead loses patience, and Settles when it runs out. They are blocked if someone who
+   * instead loses patience, and Settles when it runs out, or at once if a front is within
+   * reach straight ahead of them (see `frontWithinReach`). They are blocked if someone who
    * isn't moving stood in their way with no free cell to step round them into (boxed in),
    * or they got less than a fraction of a full step's walk the way they were heading. That
    * way is round anyone in their way who isn't moving, when there is a free cell to step
@@ -684,9 +692,21 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       } else if (boxedIn || distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
         attendee.blocked = true;
         attendee.patienceLeft -= dt;
-        if (attendee.patienceLeft <= TIME_EPSILON) attendee.settled = true;
+        if (attendee.patienceLeft <= TIME_EPSILON || frontWithinReach(cellOf(attendee))) attendee.settled = true;
       }
     }
+  }
+
+  /**
+   * Whether anything that isn't open Floor (the Stage, a Barrier, the top wall or the area
+   * beside the Stage) lies within `frontReachRows` cells straight ahead of a cell, up its
+   * column towards the Stage.
+   */
+  function frontWithinReach({ column, row }: Cell): boolean {
+    for (let ahead = 1; ahead <= venue.frontReachRows; ahead++) {
+      if (!isOpenFloor({ column, row: row - ahead })) return true;
+    }
+    return false;
   }
 
   /**
