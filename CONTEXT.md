@@ -77,14 +77,14 @@ _Avoid_: Squish, overlap
 How tightly packed Attendees are in a given area of the Floor, measured by how much they are being squashed together by pressure from behind.
 
 **Crush**:
-An ongoing situation in which a connected area of the Floor has Density above the safe threshold. In the MVP a Crush never resolves: if its area drops back under the threshold it is still remembered with its Severity, and carries on if that area goes over again.
+An ongoing situation in which a connected area of the Floor has Density above the safe threshold. In the MVP a Crush never resolves: if its area drops back under the threshold it is still remembered with its Severity, and carries on if that area goes over again. When two Crushes run together they merge into one, which carries all their Severity. A piece that splits off a Crush is a new Crush and starts with no Severity of its own; the Crush it split from keeps what it had.
 _Avoid_: Collision (Attendees not overlapping one another is a movement rule, not a Crush)
 
 **Severity**:
-How bad a particular Crush has become. It grows for as long as the Crush continues.
+How bad a particular Crush has become: for every second it goes on, it grows by how far each of its cells is over the Density threshold, added up. It is an amount over the threshold, not a length of time: a Crush only just over the threshold grows slowly, one far over it grows fast. It never goes down.
 
 **Shutdown**:
-The Gig being closed early because a Crush reached maximum Severity; this is how a Gig is lost.
+The Gig being closed early because the total Severity of all its Crushes, those still going on and those that have died down, reached the Venue's maximum; this is how a Gig is lost. Several smaller Crushes can cause a Shutdown together, even when none of them would alone.
 _Avoid_: Game over, failure
 
 **Enjoyment**:

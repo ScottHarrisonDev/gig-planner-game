@@ -25,7 +25,8 @@ export const clubVenue: VenueConfiguration = {
   frontZoneRows: 9,
   frontReachRows: 4,
   densityThreshold: 1.6,
-  maxSeverity: 10,
+  // Provisional: an empty layout reaches a total Severity of about 110–130 over the Set.
+  maxSeverity: 100,
   enjoyment: { fullRate: 1, fadeRows: 8, furthestBehindFraction: 0.2, inCrushFraction: 0.25 },
   penaltyPerSeverity: 150,
 };

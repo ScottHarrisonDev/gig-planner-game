@@ -151,7 +151,8 @@ function drawDensityOverlay(p: p5, snapshot: GigSnapshot): void {
 
 /**
  * Highlights each Crush going on with a pulsing outline around its cells, and labels it
- * with its Severity as a share of the maximum, with a bar that fills towards Shutdown.
+ * with its Severity as a share of the Venue's `maxSeverity`: how much of the way to a
+ * Shutdown it has brought the Gig on its own, with a bar that fills as it grows.
  * A Crush that has died down for the moment has no cells, so it is not drawn.
  */
 function drawCrushes(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
@@ -182,17 +183,20 @@ function drawCrushes(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): v
   }
 }
 
-/** How far a Severity has gone towards a Shutdown, from 0 to 1. */
+/**
+ * A Severity as a share of the Venue's `maxSeverity`, from 0 to 1. For the total Severity
+ * of all Crushes, it is how far the Gig has gone towards a Shutdown.
+ */
 function severityShare(severity: number, venue: VenueConfiguration): number {
   return Math.min(1, severity / venue.maxSeverity);
 }
 
-/** A Severity as a percentage of the way to a Shutdown. */
+/** A Severity as a percentage of the Venue's `maxSeverity`. */
 function formatSeverity(severity: number, venue: VenueConfiguration): string {
   return `${Math.floor(severityShare(severity, venue) * 100)}%`;
 }
 
-/** Darkens the Venue and says that the Gig was closed because a Crush got too severe. */
+/** Darkens the Venue and says that the Gig was closed because its Crushes got too severe. */
 function drawShutdown(p: p5, venue: VenueConfiguration): void {
   const width = venue.floor.columns * CELL_SIZE;
   const height = venue.floor.rows * CELL_SIZE;
@@ -205,7 +209,7 @@ function drawShutdown(p: p5, venue: VenueConfiguration): void {
   p.text("SHUTDOWN", width / 2, height / 2 - 20);
   p.fill(240);
   p.textSize(14);
-  p.text("A Crush reached maximum Severity,\nso the Gig was closed early.", width / 2, height / 2 + 24);
+  p.text("The Crushes reached maximum Severity,\nso the Gig was closed early.", width / 2, height / 2 + 24);
 }
 
 /** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
@@ -432,11 +436,10 @@ function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, mes
   p.text(`${snapshot.phase}`, 10, statusLine);
 
   p.textAlign(p.CENTER, p.CENTER);
-  const worstSeverity = Math.max(0, ...snapshot.crushes.map((crush) => crush.severity));
   const middle =
     snapshot.phase === "Planning"
       ? `Barriers left: ${snapshot.barriersRemaining}`
-      : `Attendees ${snapshot.attendees.length}/${venue.capacity}  Enjoyment ${formatPoints(snapshot.enjoyment)}  Worst Crush ${formatSeverity(worstSeverity, venue)}`;
+      : `Attendees ${snapshot.attendees.length}/${venue.capacity}  Enjoyment ${formatPoints(snapshot.enjoyment)}  Total Severity ${formatSeverity(snapshot.totalSeverity, venue)}`;
   p.text(middle, p.width / 2, statusLine);
 
   p.textAlign(p.RIGHT, p.CENTER);

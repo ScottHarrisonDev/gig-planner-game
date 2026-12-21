@@ -1612,9 +1612,12 @@ describe("Crush, Severity and Shutdown", () => {
     const snapshot = gig.snapshot();
     expect(snapshot.phase).toBe("Shutdown");
     expect(snapshot.setRemaining).toBeGreaterThan(0); // closed early
-    const worst = snapshot.crushes.find((crush) => crush.severity === venue.maxSeverity);
-    // Near the Stage: within the front few rows of the Floor, where the Crowd piles up.
-    expect(worst?.cells.some((cell) => cell.row < venue.stage.rows + 3)).toBe(true);
+    expect(totalSeverity(snapshot.crushes)).toBeGreaterThanOrEqual(venue.maxSeverity);
+    // Near the Stage: the Crushes still going on are within the front few rows of the
+    // Floor, where the Crowd piles up.
+    const crushCells = snapshot.crushes.flatMap((crush) => crush.cells);
+    expect(crushCells.length).toBeGreaterThan(0);
+    for (const cell of crushCells) expect(cell.row).toBeLessThan(venue.stage.rows + 3);
   });
 
   it("completes the Gig without a Shutdown when Barriers spread the Crowd along the Stage", () => {
@@ -1631,7 +1634,101 @@ describe("Crush, Severity and Shutdown", () => {
     const snapshot = gig.snapshot();
     expect(snapshot.phase).toBe("Complete");
     expect(snapshot.setRemaining).toBe(0);
-    for (const crush of snapshot.crushes) expect(crush.severity).toBeLessThan(venue.maxSeverity);
+    expect(totalSeverity(snapshot.crushes)).toBeLessThan(venue.maxSeverity);
+  });
+
+  it("grows each Crush's Severity by how far each of its cells is over the threshold, every second", () => {
+    const venue = wideVenue({ maxSeverity: Infinity });
+    const gig = createGig(venue, SEED);
+    gig.openDoors();
+
+    let previous = new Map<number, number>();
+    let comparedCrushes = 0;
+    let sawFurtherOverGrowFaster = false;
+    runWhileRunning(gig, () => {
+      const { density, crushes } = gig.snapshot();
+      const ids = new Set(crushes.map((crush) => crush.id));
+      const merged = [...previous.keys()].some((id) => !ids.has(id));
+      const growths: { excess: number; growth: number }[] = [];
+      for (const { id, cells, severity } of crushes) {
+        // A Crush that formed this step, even a piece split off another, starts from 0.
+        const before = previous.get(id) ?? 0;
+        const excess = cells.reduce((sum, { column, row }) => sum + density[row]![column]! - venue.densityThreshold, 0);
+        if (merged && previous.has(id)) continue; // may have taken on another's Severity
+        expect(severity - before).toBeCloseTo(excess * RUN_STEP, 9);
+        if (cells.length > 0) growths.push({ excess, growth: severity - before });
+        comparedCrushes++;
+      }
+      for (const [a, b] of pairs(growths)) {
+        if (a.excess > b.excess) sawFurtherOverGrowFaster ||= a.growth > b.growth;
+        if (b.excess > a.excess) sawFurtherOverGrowFaster ||= b.growth > a.growth;
+      }
+      previous = new Map(crushes.map((crush) => [crush.id, crush.severity]));
+    });
+    expect(comparedCrushes).toBeGreaterThan(50);
+    expect(sawFurtherOverGrowFaster).toBe(true);
+  });
+
+  it("keeps the total Severity the same however Crushes split or merge", () => {
+    const venue = wideVenue({ maxSeverity: Infinity });
+    const gig = createGig(venue, SEED);
+    gig.openDoors();
+
+    let previousTotal = 0;
+    let previousIds = new Set<number>();
+    let splitsOrMerges = 0;
+    runWhileRunning(gig, () => {
+      const { density, crushes } = gig.snapshot();
+      const excess = crushes
+        .flatMap((crush) => crush.cells)
+        .reduce((sum, { column, row }) => sum + density[row]![column]! - venue.densityThreshold, 0);
+      const total = totalSeverity(crushes);
+      expect(gig.snapshot().totalSeverity).toBe(total);
+      expect(total - previousTotal).toBeCloseTo(excess * RUN_STEP, 9);
+
+      const ids = new Set(crushes.map((crush) => crush.id));
+      const lost = [...previousIds].some((id) => !ids.has(id));
+      const formedBeside = previousIds.size > 0 && [...ids].some((id) => !previousIds.has(id));
+      if (lost || formedBeside) splitsOrMerges++;
+      previousTotal = total;
+      previousIds = ids;
+    });
+    expect(splitsOrMerges).toBeGreaterThan(0);
+  });
+
+  it("Shuts the Gig down when the total Severity of all Crushes reaches maxSeverity, even when no single Crush has", () => {
+    // Play the Gig through once with no limit, to find a moment when several Crushes
+    // together have more Severity than the worst of them.
+    const unlimited = createGig(wideVenue({ maxSeverity: Infinity }), SEED);
+    unlimited.openDoors();
+    let limit: number | undefined;
+    let previousTotal = 0;
+    let steps = 0;
+    let stepsToLimit = 0;
+    runWhileRunning(unlimited, () => {
+      steps++;
+      const { crushes } = unlimited.snapshot();
+      const total = totalSeverity(crushes);
+      const worst = Math.max(0, ...crushes.map((crush) => crush.severity));
+      if (limit === undefined && total > previousTotal && total > worst * 1.5) {
+        limit = total;
+        stepsToLimit = steps;
+      }
+      previousTotal = total;
+    });
+    expect(limit).toBeDefined();
+
+    const venue = wideVenue({ maxSeverity: limit! });
+    const gig = createGig(venue, SEED);
+    gig.openDoors();
+    steps = 0;
+    runWhileRunning(gig, () => steps++);
+
+    const { phase, crushes } = gig.snapshot();
+    expect(phase).toBe("Shutdown");
+    expect(steps).toBe(stepsToLimit);
+    expect(totalSeverity(crushes)).toBeGreaterThanOrEqual(venue.maxSeverity);
+    for (const crush of crushes) expect(crush.severity).toBeLessThan(venue.maxSeverity);
   });
 
   it("never lowers a Crush's Severity, and grows it while the Crush goes on", () => {
@@ -1937,15 +2034,25 @@ function wideVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigurat
     // ends up in a Crush there, even though Attendees step round anyone not moving and
     // Settle once boxed in, which spreads the Crowd and eases the push.
     densityThreshold: 1.6,
-    maxSeverity: 10,
+    // Total Severity: an empty layout reaches about 15 over the Set, the spread-out layout
+    // about 3.5.
+    maxSeverity: 6,
     ...overrides,
   });
 }
 
-/** Steps the Gig 0.1s at a time while it is Running, calling `afterStep` after each step. */
+/** The Severity of every Crush, added up. */
+function totalSeverity(crushes: readonly { readonly severity: number }[]): number {
+  return crushes.reduce((sum, { severity }) => sum + severity, 0);
+}
+
+/** How long each step of `runWhileRunning` is, in seconds. */
+const RUN_STEP = 0.1;
+
+/** Steps the Gig `RUN_STEP` at a time while it is Running, calling `afterStep` after each step. */
 function runWhileRunning(gig: Gig, afterStep: () => void): void {
   while (gig.snapshot().phase === "Running") {
-    gig.step(0.1);
+    gig.step(RUN_STEP);
     afterStep();
   }
 }

@@ -107,12 +107,14 @@ export interface VenueConfiguration {
    */
   readonly densityThreshold: number;
   /**
-   * The Severity, in seconds of the Crush continuing, at which the Gig is Shut down.
+   * The total Severity of all Crushes at which the Gig is Shut down. Severity is in
+   * Density-over-the-threshold seconds: each cell of a Crush adds how far its Density is
+   * over `densityThreshold`, for every second.
    */
   readonly maxSeverity: number;
   /** How much each Attendee enjoys the Set, depending on where they stand. */
   readonly enjoyment: EnjoymentCurve;
-  /** How much Score each second of a Crush's final Severity costs. */
+  /** How much Score each unit of a Crush's final Severity costs. */
   readonly penaltyPerSeverity: number;
 }
 
@@ -199,8 +201,11 @@ export interface CrushSnapshot {
    */
   readonly cells: readonly Cell[];
   /**
-   * How bad the Crush has become: the seconds it has gone on for so far. It never
-   * decreases. The Gig is Shut down when it reaches the Venue's `maxSeverity`.
+   * How bad the Crush has become: for every second it has gone on, how far each of its
+   * cells was over the Density threshold, added up. It never decreases. A piece split off
+   * another Crush starts from 0, and a Crush that swallows others adds their Severity to
+   * its own. The Gig is Shut down when the total Severity of all Crushes reaches the
+   * Venue's `maxSeverity`.
    */
   readonly severity: number;
 }
@@ -263,6 +268,11 @@ export interface GigSnapshot {
   readonly density: readonly (readonly number[])[];
   /** Every Crush so far, in the order they formed. */
   readonly crushes: readonly CrushSnapshot[];
+  /**
+   * The Severity of every Crush so far, added up, including those that have died down.
+   * The Gig is Shut down when it reaches the Venue's `maxSeverity`.
+   */
+  readonly totalSeverity: number;
   /** The total Enjoyment the Crowd has built up so far. */
   readonly enjoyment: number;
   /** The Score once the Gig is Complete; null before then, and after a Shutdown. */
@@ -1197,14 +1207,15 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * Finds every connected area of Floor cells over the Density threshold and matches
    * each to the Crushes so far, so a Crush keeps its identity and its Severity from step
    * to step. Each Crush is carried on by the area that overlaps most of where it was last
-   * seen. When one area carries on several Crushes they have merged: the worst (the
-   * earliest, on a tie) carries on and swallows the rest. An area that carries on no
-   * Crush forms a new one; if it overlaps where a Crush was last seen, it is a piece
-   * split off that Crush and starts out just as severe. Every Crush going on grows in
-   * Severity by `dt`, up to `maxSeverity`.
+   * seen. When one area carries on several Crushes they have merged: the earliest carries
+   * on, swallowing the rest and adding their Severity to its own. An area that carries on
+   * no Crush forms a new one starting from 0, even a piece split off another Crush. So the
+   * total Severity is the same however Crushes are grouped. Every Crush going on grows in
+   * Severity by how far each of its cells is over the threshold, times `dt`.
    */
   function trackCrushes(dt: number): void {
-    const areas = areasOverThreshold(measureDensity()).map((cells) => ({ cells, keys: new Set(cells.map(cellKey)) }));
+    const density = measureDensity();
+    const areas = areasOverThreshold(density).map((cells) => ({ cells, keys: new Set(cells.map(cellKey)) }));
     const sharedCells = (crush: Crush, keys: Set<string>) => [...crush.footprint].filter((key) => keys.has(key)).length;
 
     // Decide everything against where each Crush was last seen before moving any of them,
@@ -1227,14 +1238,15 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     for (const area of areas) {
       const carried = crushes.filter((crush) => continuingArea.get(crush) === area);
       if (carried.length === 0) {
-        const splitFrom = crushes.filter((crush) => sharedCells(crush, area.keys) > 0);
-        const severity = Math.max(0, ...splitFrom.map((crush) => crush.severity));
-        formed.push({ id: nextCrushId++, cells: area.cells, footprint: area.keys, severity });
+        formed.push({ id: nextCrushId++, cells: area.cells, footprint: area.keys, severity: 0 });
         continue;
       }
-      // Crushes are kept in the order they formed, so on a tie the earliest carries on.
-      const carrier = carried.reduce((worst, crush) => (crush.severity > worst.severity ? crush : worst));
-      for (const crush of carried) if (crush !== carrier) swallowed.add(crush);
+      // Crushes are kept in the order they formed, so the first is the earliest.
+      const [carrier, ...others] = carried as [Crush, ...Crush[]];
+      for (const crush of others) {
+        carrier.severity += crush.severity;
+        swallowed.add(crush);
+      }
       continuing.push({ crush: carrier, area });
     }
 
@@ -1246,10 +1258,17 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     }
     crushes = [...crushes.filter((crush) => !swallowed.has(crush)), ...formed];
     for (const crush of [...continuing.map(({ crush }) => crush), ...formed]) {
-      // Snap to the maximum when within rounding of it, as the Set clock does at its end.
-      const severity = crush.severity + dt;
-      crush.severity = severity >= venue.maxSeverity - TIME_EPSILON ? venue.maxSeverity : severity;
+      const overThreshold = crush.cells.reduce(
+        (sum, { column, row }) => sum + density[row]![column]! - venue.densityThreshold,
+        0,
+      );
+      crush.severity += overThreshold * dt;
     }
+  }
+
+  /** The Severity of every Crush so far, added up. */
+  function totalSeverity(): number {
+    return crushes.reduce((sum, crush) => sum + crush.severity, 0);
   }
 
   /**
@@ -1442,7 +1461,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       trackCrushes(simulated);
       earnEnjoyment(simulated);
 
-      if (crushes.some((crush) => crush.severity >= venue.maxSeverity)) phase = "Shutdown";
+      if (totalSeverity() >= venue.maxSeverity) phase = "Shutdown";
       else if (setOver) phase = "Complete";
     },
 
@@ -1465,6 +1484,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
           enjoyment,
         })),
         crushes: crushes.map(({ id, cells, severity }) => ({ id, cells: [...cells], severity })),
+        totalSeverity: totalSeverity(),
         enjoyment: totalEnjoyment(),
         score: phase === "Complete" ? score() : null,
       };
