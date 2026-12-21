@@ -44,7 +44,7 @@ All layouts ended in a Shutdown at about 26–30s. With `maxSeverity` set to inf
 | Strict head-on (only for headings more than ~135° apart) | Everything got **worse**, because more push gets through to the Stage. |
 | Front-and-centre preference: Spot cost + w × distance from the Stage's centre column (w 0.3, 0.7) | Every layout became one continuous ~45–55s Crush. |
 | Attendees blocked while touching a Barrier Settle at once ("the rail") | No consistent gain. Some seeds got worse with the pockets sealed. |
-| Hard packing limit on Spots, scaled by Eagerness | Stopped unfinished. Not measured. |
+| Hard packing limit on Spots, scaled by Eagerness | Doesn't give Barriers a role; see the follow-up section at the end. |
 
 ## Layout vocabulary used
 
@@ -87,3 +87,23 @@ const worst = Math.max(0, ...gig.snapshot().crushes.map((c) => c.severity));
 5. **Simpler, more predictable scoring.** Severity grows with how far over the limit a Crush is; nearby Crushes stop merging into the worst one; a total "Crush budget" for Shutdown. Also decide whether the pockets beside the Stage should be Floor at all.
 
 Recommended: 1 with 5.
+
+## Follow-up: quick test of the recommendation (1 with 5)
+
+Prototyped with throwaway switches (reverted), 3 seeds, club Venue as committed otherwise.
+
+- **Capacity (1)** was approximated as follows. An Attendee won't choose a Spot whose packing (`measurePacking`, which counts neighbours at 0.25) is over `lo + (hi − lo) × eagerness`. If every Spot is over, they Settle where they are and stop pushing. This is a per-cell limit, not a true per-section one.
+- **Scoring (5)** was measured in the test script as a Crush budget: the sum over cells and time of (Density − threshold) wherever it is above 0.
+
+Results ("bud" is the budget; "sev" is the worst Crush in seconds):
+
+| Setting | empty | pockB | T1/T3 (3 Barriers) | 7-Barrier layouts (F3, G7p, L6, B15) |
+|---|---|---|---|---|
+| No limit (baseline) | bud 400–440, sev 44–47 | bud 270–280 | bud 260–480 | bud 216–770 (F3 worst ~760) |
+| Limit 4–8 | bud 190–310 | bud 290–480 | bud 250–450 | bud 260–820 |
+| Limit 2–5 | bud 43–63, sev 7–9 | bud 45–250 | bud 71–616 | bud 43–566, mostly 190–500 |
+
+Conclusions:
+
+- **The budget measure (5) is worth keeping.** It agrees across seeds far better than the worst-Crush Severity, which swings because of merging. It also ranks layouts sensibly (empty > pockets sealed; pens near the Stage the worst).
+- **The capacity approximation (1) does not work.** A loose limit changes little. A tight limit makes the *empty* layout safe and Barriers make things *worse*, because Barriers are still surfaces to be crushed against and gaps still funnel push. A per-cell limit doesn't give Barriers a role. True capacity would have to count people per *section* (an area enclosed by Barriers, with gaps as controlled entries). It probably also needs push into Barriers to stop counting towards a Crush (idea 3), or Barriers will keep being crush sites. That is a bigger design change and hasn't been tested.
