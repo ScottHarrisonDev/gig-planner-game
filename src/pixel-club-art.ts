@@ -283,6 +283,17 @@ export interface PixelClubOptions {
   readonly ghost: Ghost | null;
 }
 
+/**
+ * Which of the three light beams (left cyan, right magenta, middle cyan) are on. They stay on
+ * until the band plays, then flash: the outer two take turns every half second and the middle
+ * one is on for a second, off for a second. No beam flashes more than once a second.
+ */
+export function beamsLit(time: number, playing: boolean): readonly [boolean, boolean, boolean] {
+  if (!playing) return [true, true, true];
+  const step = Math.floor(time * 2) % 4;
+  return [step % 2 === 0, step % 2 === 1, step < 2];
+}
+
 function layer(width: number, height: number): { canvas: HTMLCanvasElement; ctx: Ctx } {
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -311,20 +322,6 @@ export function createPixelClub(venue: VenueConfiguration) {
       for (let column = 0; column < columns; column++)
         if ((row + column) % 2) rect(ctx, PALETTE.floorLight, column * CELL, RIG_HEIGHT + row * CELL, CELL, CELL);
 
-    if (lightsOn) {
-      const beam = (x: number, drift: number, steps: number, colour: string): void => {
-        // Fades out in three steps so a beam never ends in a hard edge.
-        for (let i = 0; i < steps; i++) {
-          ctx.globalAlpha = i > steps - 3 ? 0.06 : i > steps - 6 ? 0.12 : 0.2;
-          rect(ctx, colour, Math.round(x + drift * i - i), stage.bottom + i * CELL, 14 + i * 2, CELL);
-        }
-        ctx.globalAlpha = 1;
-      };
-      beam(stage.x + 18, -1.5, 20, PALETTE.cyan);
-      beam(stage.x + 98, 2.5, 20, PALETTE.magenta);
-      beam(stage.x + 57, 0.5, 23, PALETTE.cyan);
-    }
-
     for (const { column, row, columns: w, rows: h } of areaBesideStage(venue)) {
       rect(ctx, PALETTE.backstage, column * CELL, 0, w * CELL, RIG_HEIGHT + (row + h) * CELL);
       rect(ctx, PALETTE.wall, column * CELL, RIG_HEIGHT + (row + h) * CELL - 1, w * CELL, 1);
@@ -344,6 +341,26 @@ export function createPixelClub(venue: VenueConfiguration) {
   };
   const litVenue = venueLayer(true);
   const darkVenue = venueLayer(false);
+
+  // --- The light beams, one layer each so they can flash on their own. Drawn over the Crowd.
+  const beamLayer = (x: number, drift: number, steps: number, colour: string): HTMLCanvasElement => {
+    const { canvas, ctx } = layer(width, height);
+    // Fades out in three steps so a beam never ends in a hard edge.
+    for (let i = 0; i < steps; i++) {
+      ctx.globalAlpha = i > steps - 3 ? 0.06 : i > steps - 6 ? 0.12 : 0.2;
+      rect(ctx, colour, Math.round(x + drift * i - i), stage.bottom + i * CELL, 14 + i * 2, CELL);
+    }
+    ctx.globalAlpha = 1;
+    // The walls beside the Stage block the light.
+    for (const { column, row, columns: w, rows: h } of areaBesideStage(venue))
+      ctx.clearRect(column * CELL, 0, w * CELL, RIG_HEIGHT + (row + h) * CELL);
+    return canvas;
+  };
+  const beams = [
+    beamLayer(stage.x + 18, -1.5, 20, PALETTE.cyan),
+    beamLayer(stage.x + 98, 2.5, 20, PALETTE.magenta),
+    beamLayer(stage.x + 57, 0.5, 23, PALETTE.cyan),
+  ];
 
   // --- Every Attendee variant in every pose, so a frame is one drawImage per Attendee.
   const atlas = layer(ATTENDEE_WIDTH * VARIANTS, ATTENDEE_HEIGHT * 3);
@@ -517,6 +534,12 @@ export function createPixelClub(venue: VenueConfiguration) {
     }
     items.sort((a, b) => a.y - b.y);
     for (const item of items) item.draw();
+    if (!shut) {
+      const lit = beamsLit(time, playing);
+      beams.forEach((beam, i) => {
+        if (lit[i]) ctx.drawImage(beam, 0, 0);
+      });
+    }
 
     // Ease each cell towards its Density over about a quarter of a second.
     const ease = snapshot.phase === "Planning" ? 1 : Math.min(1, Math.max(0, time - lastTime) * 4);

@@ -3,6 +3,7 @@ import { createGig, type Cell, type GigSnapshot } from "./gig";
 import {
   artSize,
   attendeeVariant,
+  beamsLit,
   cellAtPoint,
   HEAT_BLOCK,
   heatColour,
@@ -161,5 +162,33 @@ describe("placeCrushTags", () => {
     // The Crush at the bottom of the Floor has no room below, so its tag goes above it.
     const bottom = tags.find((tag) => tag.text === "6%");
     expect(bottom && bottom.y + TAG_HEIGHT).toBeLessThanOrEqual(RIG_HEIGHT + 27 * 8);
+  });
+});
+
+describe("beamsLit", () => {
+  it("keeps every beam on until the band plays", () => {
+    for (const time of [0, 0.6, 1.2, 1.7]) expect(beamsLit(time, false)).toEqual([true, true, true]);
+  });
+
+  it("flashes the beams while the band plays, the outer two taking turns", () => {
+    expect([0, 0.5, 1, 1.5].map((time) => beamsLit(time, true))).toEqual([
+      [true, false, true],
+      [false, true, true],
+      [true, false, false],
+      [false, true, false],
+    ]);
+  });
+
+  it("switches no beam on more than once a second", () => {
+    for (let beam = 0; beam < 3; beam++) {
+      let switchedOn = 0;
+      let was = beamsLit(0, true)[beam];
+      for (let time = 0.01; time < 10; time += 0.01) {
+        const now = beamsLit(time, true)[beam];
+        if (now && !was) switchedOn++;
+        was = now;
+      }
+      expect(switchedOn).toBeLessThanOrEqual(10);
+    }
   });
 });
