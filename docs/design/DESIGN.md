@@ -148,7 +148,7 @@ A mouse also shows the ghost on hover. On touch it disappears on release.
 
 - Buttons are at least 48 px high, with a 4 px cyan focus outline.
 - Danger is never shown by colour alone: Crushes have outlines, icons and numbers; a refusal has a cross and a message.
-- With `prefers-reduced-motion`, stop walking frames, hops, footlights and outline switching. Attendees still move.
+- With `prefers-reduced-motion`, stop walking frames, hops, footlights, outline switching and screen shake. Attendees still move.
 - Nothing flashes more than 3 times a second.
 - The canvas has a text label. Refusals and results are in `role="status"` elements.
 

@@ -3,6 +3,7 @@ import type { Cell, Gig, VenueConfiguration } from "./gig";
 import type { Page } from "./page";
 import { createPlacementInput, cursorStart, moveCursor, TOOLS } from "./placement";
 import { artSize, cellAtPoint, createPixelClub } from "./pixel-club-art";
+import { createShake } from "./shake";
 
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
 const FIXED_TIMESTEP = 1 / 60;
@@ -37,6 +38,9 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
     const input = createPlacementInput(gig);
     /** Read each frame, so a change in the system setting takes effect at once. */
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const shake = createShake();
+    let canvasElement: HTMLCanvasElement | null = null;
+    let shakeTransform = "";
     let accumulator = 0;
     page.onChooseTool((tool) => {
       input.tool = tool;
@@ -47,6 +51,7 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       p.pixelDensity(1);
       p.noSmooth();
       const element: HTMLCanvasElement = canvas.elt;
+      canvasElement = element;
       // The canvas takes keys for placing Barriers, so screen readers pass them through.
       element.setAttribute("role", "application");
       element.tabIndex = 0;
@@ -119,6 +124,17 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
         ghost: input.ghostFor(snapshot),
       });
       page.update(snapshot, input.refusal, input.tool);
+
+      // Shake the whole Venue by whole art pixels while Severity climbs (see shake.ts).
+      const offset = shake(snapshot, venue.maxSeverity, p.millis() / 1000, reducedMotion.matches);
+      if (canvasElement) {
+        const scale = canvasElement.clientWidth / size.width;
+        const transform = offset.x || offset.y ? `translate(${offset.x * scale}px, ${offset.y * scale}px)` : "";
+        if (transform !== shakeTransform) {
+          shakeTransform = transform;
+          canvasElement.style.transform = transform;
+        }
+      }
     };
   }, page.venue);
 
