@@ -1,6 +1,5 @@
 import p5 from "p5";
 import {
-  areaBesideStage,
   barrierCellsAt,
   type BarrierSnapshot,
   type Cell,
@@ -10,9 +9,10 @@ import {
 } from "./gig";
 import { REFUSAL_MESSAGES } from "./format";
 import type { Page } from "./page";
+import { artSize, CELL, cellAtPoint, createPixelClub, RIG_HEIGHT } from "./pixel-club-art";
 
-/** Size of one grid cell on screen, in pixels. */
-const CELL_SIZE = 20;
+/** Size of one grid cell on the canvas, in art pixels. */
+const CELL_SIZE = CELL;
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
 const FIXED_TIMESTEP = 1 / 60;
 /** Cap on real time handled in one frame, so a stalled tab doesn't trigger a burst of steps. */
@@ -29,9 +29,10 @@ export interface GigView {
 
 /**
  * A thin p5.js layer: it draws the Gig's snapshot into the page's Venue box, turns
- * clicks on the Floor into planning calls, and steps the Gig with a fixed-timestep
- * accumulator. It holds no game rules. Every frame it hands the snapshot to the page,
- * which shows the header, the tray and the results.
+ * presses on the Floor into planning calls, and steps the Gig with a fixed-timestep
+ * accumulator. It holds no game rules. The Venue is drawn at art-pixel size and
+ * enlarged by CSS. Every frame it hands the snapshot to the page, which shows the
+ * header, the tray and the results.
  */
 export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigView {
   let showDensity = false;
@@ -43,32 +44,17 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
   };
 
   new p5((p: p5) => {
+    const size = artSize(venue);
+    const drawClub = createPixelClub(venue);
     let accumulator = 0;
     /** The reason the last planning call was refused, shown until the next call is accepted. */
     let message = "";
-
-    p.setup = () => {
-      const size = { width: venue.floor.columns * CELL_SIZE, height: venue.floor.rows * CELL_SIZE };
-      const canvas = p.createCanvas(size.width, size.height);
-      canvas.elt.setAttribute("role", "img");
-      canvas.elt.setAttribute(
-        "aria-label",
-        "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom",
-      );
-      page.fit(size);
-    };
-
-    /** The Venue cell under the mouse, or null when it is off the Venue. */
-    const hoveredCell = (): Cell | null => {
-      const cell = { column: Math.floor(p.mouseX / CELL_SIZE), row: Math.floor(p.mouseY / CELL_SIZE) };
-      const inVenue =
-        cell.column >= 0 && cell.column < venue.floor.columns && cell.row >= 0 && cell.row < venue.floor.rows;
-      return inVenue ? cell : null;
-    };
+    /** The Floor cell under the pointer, if any. */
+    let hovered: Cell | null = null;
 
     /**
      * Whether a Barrier could go on the hovered cell, remembered for that cell until the
-     * next click, so the Gig's check (which routes around every Barrier) isn't run each frame.
+     * next press, so the Gig's check (which routes around every Barrier) isn't run each frame.
      */
     let preview: { cell: Cell; canPlace: boolean } | null = null;
     const canPlaceAt = (cell: Cell): boolean => {
@@ -78,12 +64,33 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       return preview.canPlace;
     };
 
-    p.mousePressed = () => {
-      const cell = hoveredCell();
-      if (!cell) return;
-      const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
-      message = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
-      preview = null;
+    p.setup = () => {
+      const canvas = p.createCanvas(size.width, size.height);
+      p.pixelDensity(1);
+      p.noSmooth();
+      const element: HTMLCanvasElement = canvas.elt;
+      element.setAttribute("role", "img");
+      element.setAttribute(
+        "aria-label",
+        "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom",
+      );
+      const cellUnder = (event: PointerEvent): Cell | null =>
+        cellAtPoint({ x: event.clientX, y: event.clientY }, element.getBoundingClientRect(), venue);
+      element.addEventListener("pointermove", (event) => {
+        hovered = cellUnder(event);
+      });
+      element.addEventListener("pointerleave", () => {
+        hovered = null;
+      });
+      element.addEventListener("pointerdown", (event) => {
+        const cell = cellUnder(event);
+        hovered = cell;
+        if (!cell) return;
+        const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
+        message = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
+        preview = null;
+      });
+      page.fit(size);
     };
 
     p.draw = () => {
@@ -95,17 +102,14 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
 
       const snapshot = gig.snapshot();
       if (snapshot.phase !== "Planning") message = "";
-      p.background(17);
-      drawFloor(p, venue, snapshot);
-      drawAreaBesideStage(p, venue);
-      drawStage(p, venue);
-      drawEntrance(p, venue);
-      drawBarriers(p, snapshot);
-      const cell = hoveredCell();
-      if (cell && snapshot.phase === "Planning") drawPlacementPreview(p, snapshot, cell, canPlaceAt(cell));
+      drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, { time: p.millis() / 1000, still: false });
+      p.push();
+      p.translate(0, RIG_HEIGHT);
+      if (hovered && snapshot.phase === "Planning") drawPlacementPreview(p, snapshot, hovered, canPlaceAt(hovered));
       if (showDensity) drawDensityOverlay(p, snapshot);
       drawAttendees(p, venue, snapshot);
       drawCrushes(p, venue, snapshot);
+      p.pop();
       page.update(snapshot, message);
     };
   }, page.venue);
@@ -139,7 +143,7 @@ function drawCrushes(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): v
     const share = severityShare(severity, venue);
 
     p.stroke(255, 60 + 120 * (1 - share), 40, 160 + 95 * pulse);
-    p.strokeWeight(2);
+    p.strokeWeight(1);
     p.fill(255, 30, 30, 40 + 50 * pulse);
     for (const { column, row } of cells) p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
 
@@ -147,16 +151,16 @@ function drawCrushes(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): v
     const middle = (cells.reduce((sum, cell) => sum + cell.column, 0) / cells.length + 0.5) * CELL_SIZE;
     const top = Math.min(...cells.map((cell) => cell.row)) * CELL_SIZE;
     const barWidth = 2 * CELL_SIZE;
-    const barTop = Math.max(0, top - 8);
+    const barTop = Math.max(5, top - 3);
     p.noStroke();
     p.fill(20, 20, 20, 220);
-    p.rect(middle - barWidth / 2 - 1, barTop - 13, barWidth + 2, 20);
+    p.rect(middle - barWidth / 2 - 1, barTop - 5, barWidth + 2, 7);
     p.fill(255, 70, 50);
-    p.rect(middle - barWidth / 2, barTop + 2, barWidth * share, 4);
+    p.rect(middle - barWidth / 2, barTop + 1, barWidth * share, 1);
     p.fill(255);
-    p.textSize(10);
+    p.textSize(6);
     p.textAlign(p.CENTER, p.CENTER);
-    p.text(formatSeverity(severity, venue), middle, barTop - 5);
+    p.text(formatSeverity(severity, venue), middle, barTop - 2);
   }
 }
 
@@ -187,7 +191,7 @@ function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnapshot | u
  */
 function drawPlacementPreview(p: p5, snapshot: GigSnapshot, cell: Cell, canPlace: boolean): void {
   const existing = barrierCovering(snapshot, cell);
-  p.strokeWeight(2);
+  p.strokeWeight(1);
   if (existing) {
     p.stroke(255, 200, 80);
     p.noFill();
@@ -211,70 +215,10 @@ function drawCellsOutline(p: p5, cells: readonly Cell[]): void {
   p.rect(first.column * CELL_SIZE, first.row * CELL_SIZE, cells.length * CELL_SIZE, CELL_SIZE);
 }
 
-/** Draws the Floor, with its grid during the Planning Phase so the player can see where Barriers go. */
-function drawFloor(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
-  const { columns, rows } = venue.floor;
-  p.noStroke();
-  p.fill(38, 38, 46);
-  p.rect(0, 0, columns * CELL_SIZE, rows * CELL_SIZE);
-  if (snapshot.phase !== "Planning") return;
-
-  p.stroke(52, 52, 62);
-  p.strokeWeight(1);
-  for (let column = 0; column <= columns; column++) {
-    p.line(column * CELL_SIZE, 0, column * CELL_SIZE, rows * CELL_SIZE);
-  }
-  for (let row = 0; row <= rows; row++) {
-    p.line(0, row * CELL_SIZE, columns * CELL_SIZE, row * CELL_SIZE);
-  }
-}
-
-/**
- * Draws the area beside the Stage as outside the Floor, like the dark beyond the Venue's
- * walls, with a wall line along its edge, so the player sees nobody may stand there.
- */
-function drawAreaBesideStage(p: p5, venue: VenueConfiguration): void {
-  p.fill(17);
-  p.stroke(90, 90, 104);
-  p.strokeWeight(2);
-  for (const { column, row, columns, rows } of areaBesideStage(venue)) {
-    p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, rows * CELL_SIZE);
-  }
-}
-
-function drawStage(p: p5, venue: VenueConfiguration): void {
-  const { column, row, columns, rows } = venue.stage;
-  p.noStroke();
-  p.fill(120, 60, 160);
-  p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, rows * CELL_SIZE);
-  p.fill(240);
-  p.textAlign(p.CENTER, p.CENTER);
-  p.textSize(14);
-  p.text("STAGE", (column + columns / 2) * CELL_SIZE, (row + rows / 2) * CELL_SIZE);
-}
-
-function drawEntrance(p: p5, venue: VenueConfiguration): void {
-  const { column, row, columns } = venue.entrance;
-  p.noStroke();
-  p.fill(60, 170, 90);
-  p.rect(column * CELL_SIZE, row * CELL_SIZE, columns * CELL_SIZE, CELL_SIZE);
-  p.fill(240);
-  p.textAlign(p.CENTER, p.CENTER);
-  p.textSize(10);
-  p.text("ENTRANCE", (column + columns / 2) * CELL_SIZE, (row + 0.5) * CELL_SIZE);
-}
-
 /** Colour of an Attendee with nobody pressing on them. */
 const RELAXED_COLOUR = [240, 200, 80] as const;
 /** Colour of an Attendee squashed as far as they can be. */
 const SQUASHED_COLOUR = [230, 50, 40] as const;
-
-function drawBarriers(p: p5, snapshot: GigSnapshot): void {
-  p.stroke(20);
-  p.strokeWeight(1);
-  p.fill(150, 160, 175);
-  for (const { cells } of snapshot.barriers) drawCellsOutline(p, cells);
-}
 
 /** How far a Dancing Attendee sways and bounces from where they stand, in pixels. */
 const DANCE_REACH = 1.5;
