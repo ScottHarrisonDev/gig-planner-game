@@ -38,7 +38,7 @@ Further exploration of the idea could lead to:
 
 ## How a Gig plays (MVP)
 
-1. **Planning Phase**: the player places and removes Barriers freely, up to a fixed number of Barriers (10 in the club Venue). A layout that cuts the Entrance off from the front of the Floor is rejected.
+1. **Planning Phase**: the player places and removes Barriers freely, paying for each from a Budget ($1,000 in the club Venue, $100 a Barrier). A layout that cuts the Entrance off from the front of the Floor is rejected.
 2. **Open Doors**: the Set starts and runs for a fixed length. Attendees arrive at a steady rate until the Gig's Capacity has arrived.
 3. **Result**: either a Shutdown (a Crush reached maximum Severity, so the Gig is lost) or a completed Gig with a Score. The player can then retry with the layout kept, or reset it.
 

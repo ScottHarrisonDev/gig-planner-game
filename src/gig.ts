@@ -74,8 +74,13 @@ export interface VenueConfiguration {
    * pushed this hard from behind is about two-thirds compressed (1 − 1/e).
    */
   readonly crowdStiffness: number;
-  /** How many Barriers the player may place during the Planning Phase. */
-  readonly barrierAllowance: number;
+  /**
+   * The money the player may spend during the Planning Phase, in dollars. Everything placed
+   * costs its price (see `prices`), and nothing may be placed that the money left won't cover.
+   */
+  readonly budget: number;
+  /** What each thing the player can place costs, in dollars. */
+  readonly prices: Prices;
   /**
    * How many Attendees standing still (Settled, or held up) make a cell too full for an
    * Attendee, from the least to the most eager. Nobody chooses a Spot in a cell too full for
@@ -156,6 +161,12 @@ export interface VenueConfiguration {
  * into the cells they could choose as a Spot. A drift that stops making way is dropped
  * until their next look.
  */
+/** What each thing the player can place during the Planning Phase costs, in dollars. */
+export interface Prices {
+  /** A Barrier, three cells wide. */
+  readonly barrier: number;
+}
+
 export interface DriftConfiguration {
   /** Seconds between an Attendee's looks for open space ahead: 0 turns drifting off. */
   readonly interval: number;
@@ -309,8 +320,8 @@ export interface CrushPenalty {
 export type PlanningResult = { readonly accepted: true } | { readonly accepted: false; readonly reason: PlanningRefusal };
 
 export type PlanningRefusal =
-  /** Every Barrier in the allowance has already been placed. */
-  | "no-barriers-left"
+  /** The money left in the budget won't cover it. */
+  | "over-budget"
   /** One of the Barrier's cells already holds a Barrier, or is part of the Entrance. */
   | "cell-occupied"
   /** One of the Barrier's cells is not on the Floor: it is outside the Venue, part of the Stage or beside it. */
@@ -354,8 +365,8 @@ export interface GigSnapshot {
   readonly attendees: readonly AttendeeSnapshot[];
   /** Every Barrier placed, in row then column order. */
   readonly barriers: readonly BarrierSnapshot[];
-  /** How many more Barriers the player may place. */
-  readonly barriersRemaining: number;
+  /** The money still to spend from the budget, in dollars. */
+  readonly budgetRemaining: number;
   /**
    * Density of every cell of the Venue, indexed `[row][column]`: the total compression
    * of the Attendees standing in that cell. 0 where nobody is being squashed.
@@ -389,7 +400,7 @@ export interface Gig {
    * can show whether a Barrier can go there.
    */
   canPlaceBarrier(cell: Cell): PlanningResult;
-  /** Removes the whole Barrier covering a cell during the Planning Phase, giving it back to the allowance. */
+  /** Removes the whole Barrier covering a cell during the Planning Phase, refunding its price. */
   removeBarrier(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
   openDoors(): void;
@@ -400,7 +411,7 @@ export interface Gig {
    */
   retry(): void;
   /**
-   * Like `retry`, but also clears every Barrier, restoring the full allowance. Does
+   * Like `retry`, but also clears every Barrier, restoring the full budget. Does
    * nothing before the Gig has ended.
    */
   reset(): void;
@@ -1721,6 +1732,16 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     );
   }
 
+  /** The money spent on everything placed so far. */
+  function spent(): number {
+    return barriers.size * venue.prices.barrier;
+  }
+
+  /** The money still to spend from the budget. */
+  function budgetRemaining(): number {
+    return venue.budget - spent();
+  }
+
   /** Whether a Barrier could be placed centred on a cell, and if not, why not. */
   function checkPlacement(centre: Cell): PlanningResult {
     if (phase !== "Planning") return refused("not-planning");
@@ -1730,7 +1751,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     const taken = (cell: Cell) =>
       barrierCovering(cell) !== undefined || entrance.some((entranceCell) => sameCell(cell, entranceCell));
     if (cells.some(taken)) return refused("cell-occupied");
-    if (barriers.size >= venue.barrierAllowance) return refused("no-barriers-left");
+    if (venue.prices.barrier > budgetRemaining()) return refused("over-budget");
     const flowFieldWithBarrier = flowFieldAround([...barriers.values(), centre]);
     if (!entrance.every((entranceCell) => flowFieldWithBarrier.reachesFront(entranceCell))) {
       return refused("seals-entrance");
@@ -1826,7 +1847,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
         barriers: barrierCentres().map((centre) => ({ cells: barrierCellsAt(centre) })),
-        barriersRemaining: venue.barrierAllowance - barriers.size,
+        budgetRemaining: budgetRemaining(),
         density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, eagerness, edgePreference, spot, settled, enjoyment }) => ({
           id,

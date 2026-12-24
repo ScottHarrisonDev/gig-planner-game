@@ -4,7 +4,9 @@
  */
 import { hasEnded, type GigSnapshot, type Phase, type ScoreSnapshot, type VenueConfiguration } from "./gig";
 import {
-  barriersLeftLabel,
+  BUDGET_BLOCKS,
+  budgetBlocksLit,
+  budgetLeftLabel,
   formatPoints,
   formatSetTime,
   PHASE_TITLES,
@@ -16,10 +18,6 @@ import {
   severityPercent,
 } from "./format";
 import { venueScale } from "./layout";
-
-/** A Barrier icon for the tray's allowance. */
-const BARRIER_ICON =
-  '<svg width="30" height="18" viewBox="0 0 15 9"><path d="M0 0h15v2H0zM0 2h1v7H0zM14 2h1v7h-1zM4 2h1v5H4zM7 2h1v5H7zM10 2h1v5h-1zM1 6h13v1H1z"/></svg>';
 
 export interface Page {
   /** The box the Venue's canvas goes in; result cards lie over it. */
@@ -50,8 +48,8 @@ export function createPage(venue: VenueConfiguration): Page {
     tray: element("tray", HTMLElement),
     planning: element("planning", HTMLElement),
     running: element("running", HTMLElement),
-    barriersLeft: element("barriers-left", HTMLElement),
-    slots: element("slots", HTMLElement),
+    budgetLeft: element("budget-left", HTMLElement),
+    budgetBar: element("budget-bar", HTMLElement),
     hint: element("hint", HTMLElement),
     severity: element("severity", HTMLElement),
     bar: element("bar", HTMLElement),
@@ -63,8 +61,8 @@ export function createPage(venue: VenueConfiguration): Page {
   };
   const header = document.querySelector("header");
   if (!header) throw new Error("index.html is missing its header");
-  el.slots.innerHTML = BARRIER_ICON.repeat(venue.barrierAllowance);
-  const slots = [...el.slots.children];
+  el.budgetBar.innerHTML = "<i></i>".repeat(BUDGET_BLOCKS);
+  const budgetBlocks = [...el.budgetBar.children];
   el.bar.innerHTML = "<i></i>".repeat(SEVERITY_BLOCKS);
   const blocks = [...el.bar.children];
 
@@ -121,8 +119,9 @@ export function createPage(venue: VenueConfiguration): Page {
     el.heat.hidden = phase !== "Running";
     el.again.hidden = !ended;
 
-    setText(el.barriersLeft, barriersLeftLabel(snapshot.barriersRemaining));
-    slots.forEach((slot, i) => slot.classList.toggle("on", i < snapshot.barriersRemaining));
+    setText(el.budgetLeft, budgetLeftLabel(snapshot.budgetRemaining));
+    const budgetLit = budgetBlocksLit(snapshot.budgetRemaining, venue.budget);
+    budgetBlocks.forEach((block, i) => block.classList.toggle("on", i < budgetLit));
     setText(el.hint, refusal || PLANNING_HINT);
     el.hint.classList.toggle("error", refusal !== "");
 

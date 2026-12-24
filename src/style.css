@@ -126,21 +126,6 @@ h1 {
   line-height: 1;
 }
 
-.slots {
-  display: grid;
-  grid-template-columns: repeat(5, 30px);
-  gap: 5px 7px;
-}
-
-.slots svg {
-  display: block;
-  fill: var(--slot);
-}
-
-.slots svg.on {
-  fill: #e6edff;
-}
-
 #hint {
   margin: 0;
   min-height: 46px;
@@ -213,6 +198,15 @@ button.half {
 
 .bar.critical i.on {
   background: var(--cream);
+}
+
+/* The money left: lit blocks are money still to spend. */
+.bar.budget i {
+  background: var(--slot);
+}
+
+.bar.budget i.on {
+  background: var(--cyan);
 }
 
 .pair {

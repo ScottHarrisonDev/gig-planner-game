@@ -3,7 +3,7 @@ import type { Phase, PlanningRefusal, ScoreSnapshot } from "./gig";
 
 /** What the player is told when the Gig refuses a planning call. */
 export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
-  "no-barriers-left": "No Barriers left: remove one to place it elsewhere.",
+  "over-budget": "Not enough money left: remove something to free some up.",
   "cell-occupied": "A Barrier can't overlap another Barrier or the Entrance.",
   "out-of-bounds": "Barriers must fit on the Floor.",
   "no-barrier": "There is no Barrier there to remove.",
@@ -48,9 +48,23 @@ export function severityPercent(severity: number, maxSeverity: number): number {
   return Math.floor(Math.min(1, severity / maxSeverity) * 100);
 }
 
-/** "1 Barrier left", "4 Barriers left". */
-export function barriersLeftLabel(remaining: number): string {
-  return `${remaining} Barrier${remaining === 1 ? "" : "s"} left`;
+/** Dollars, such as $1,000. */
+export function formatMoney(dollars: number): string {
+  return `$${Math.round(dollars).toLocaleString("en-GB")}`;
+}
+
+/** The tray's budget line, such as "$600 left". */
+export function budgetLeftLabel(remaining: number): string {
+  return `${formatMoney(remaining)} left`;
+}
+
+/** Blocks in the tray's budget bar. */
+export const BUDGET_BLOCKS = 20;
+
+/** How many of the budget bar's blocks are lit for the money left: rounded down, so a lit block is always money you have. */
+export function budgetBlocksLit(remaining: number, budget: number): number {
+  if (budget <= 0) return 0;
+  return Math.floor((Math.max(0, Math.min(remaining, budget)) / budget) * BUDGET_BLOCKS);
 }
 
 /** Blocks in the tray's Severity bar, each 5% of the way to a Shutdown. */

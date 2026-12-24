@@ -26,7 +26,8 @@ function smallVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigura
     maxCompression: 0.3,
     separationRate: 20,
     crowdStiffness: 5,
-    barrierAllowance: 3,
+    budget: 300,
+    prices: { barrier: 100 },
     eagerness: eagerness(),
     edgePreferenceShare: 0,
     edgeBandColumns: 2,
@@ -72,34 +73,43 @@ describe("Gig phases", () => {
 });
 
 describe("the Planning Phase", () => {
-  it("places a 3×1 Barrier centred on a cell, using one from the allowance, and removes it from any of its cells", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 3 }), SEED);
-    expect(gig.snapshot().barriersRemaining).toBe(3);
+  it("places a 3×1 Barrier centred on a cell, paying its price, and removes it from any of its cells, refunding it", () => {
+    const gig = createGig(smallVenue({ budget: 300 }), SEED);
+    expect(gig.snapshot().budgetRemaining).toBe(300);
 
     expect(gig.placeBarrier({ column: 4, row: 6 })).toEqual({ accepted: true });
     expect(gig.snapshot().barriers).toEqual([{ cells: row(6, 3, 4, 5) }]);
-    expect(gig.snapshot().barriersRemaining).toBe(2);
+    expect(gig.snapshot().budgetRemaining).toBe(200);
 
     for (const column of [3, 4, 5]) {
       expect(gig.removeBarrier({ column, row: 6 })).toEqual({ accepted: true });
       expect(gig.snapshot().barriers).toEqual([]);
-      expect(gig.snapshot().barriersRemaining).toBe(3);
+      expect(gig.snapshot().budgetRemaining).toBe(300);
       gig.placeBarrier({ column: 4, row: 6 });
     }
   });
 
-  it("refuses a Barrier once every one in the allowance has been placed", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 2 }), SEED);
+  it("refuses a Barrier the money left won't cover, even when some is left", () => {
+    const gig = createGig(smallVenue({ budget: 250 }), SEED);
     gig.placeBarrier({ column: 1, row: 6 });
     gig.placeBarrier({ column: 4, row: 6 });
 
-    expect(gig.placeBarrier({ column: 7, row: 6 })).toEqual({ accepted: false, reason: "no-barriers-left" });
+    expect(gig.placeBarrier({ column: 7, row: 6 })).toEqual({ accepted: false, reason: "over-budget" });
+    expect(gig.snapshot().budgetRemaining).toBe(50);
+  });
+
+  it("refuses a Barrier once the budget is spent", () => {
+    const gig = createGig(smallVenue({ budget: 200 }), SEED);
+    gig.placeBarrier({ column: 1, row: 6 });
+    gig.placeBarrier({ column: 4, row: 6 });
+
+    expect(gig.placeBarrier({ column: 7, row: 6 })).toEqual({ accepted: false, reason: "over-budget" });
     expect(gig.snapshot().barriers).toHaveLength(2);
-    expect(gig.snapshot().barriersRemaining).toBe(0);
+    expect(gig.snapshot().budgetRemaining).toBe(0);
   });
 
   it("refuses a Barrier that would overlap any cell of another Barrier", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 3 }), SEED);
+    const gig = createGig(smallVenue({ budget: 300 }), SEED);
     gig.placeBarrier({ column: 4, row: 6 });
 
     for (const column of [2, 3, 4, 5, 6]) {
@@ -107,11 +117,11 @@ describe("the Planning Phase", () => {
     }
     expect(gig.placeBarrier({ column: 7, row: 6 })).toEqual({ accepted: true });
     expect(gig.placeBarrier({ column: 4, row: 7 })).toEqual({ accepted: true });
-    expect(gig.snapshot().barriersRemaining).toBe(0);
+    expect(gig.snapshot().budgetRemaining).toBe(0);
   });
 
   it("refuses a Barrier that would cover any cell of the Entrance", () => {
-    const gig = createGig(smallVenue({ entrance: { column: 3, row: 11, columns: 4 }, barrierAllowance: 10 }), SEED);
+    const gig = createGig(smallVenue({ entrance: { column: 3, row: 11, columns: 4 }, budget: 1000 }), SEED);
 
     for (const column of [2, 3, 5, 6, 7]) {
       expect(gig.placeBarrier({ column, row: 11 })).toEqual({ accepted: false, reason: "cell-occupied" });
@@ -142,7 +152,7 @@ describe("the Planning Phase", () => {
   });
 
   it("refuses a Barrier that would cut the Entrance off from the front of the Floor, counting all three cells", () => {
-    const gig = createGig(smallVenue({ entrance: { column: 2, row: 11, columns: 6 }, barrierAllowance: 10 }), SEED);
+    const gig = createGig(smallVenue({ entrance: { column: 2, row: 11, columns: 6 }, budget: 1000 }), SEED);
     // Row 10 covered from column 0 to 5 and from column 7 to 9, leaving only column 6 open.
     for (const column of [1, 4, 8]) expect(gig.placeBarrier({ column, row: 10 })).toEqual({ accepted: true });
 
@@ -151,11 +161,11 @@ describe("the Planning Phase", () => {
     expect(gig.placeBarrier({ column: 2, row: 9 })).toEqual({ accepted: true });
     expect(gig.placeBarrier({ column: 5, row: 9 })).toEqual({ accepted: false, reason: "seals-entrance" });
     expect(gig.placeBarrier({ column: 7, row: 9 })).toEqual({ accepted: false, reason: "seals-entrance" });
-    expect(gig.snapshot().barriersRemaining).toBe(6);
+    expect(gig.snapshot().budgetRemaining).toBe(600);
   });
 
   it("tells whether a Barrier could go on a cell without placing it", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 1 }), SEED);
+    const gig = createGig(smallVenue({ budget: 100 }), SEED);
 
     expect(gig.canPlaceBarrier({ column: 4, row: 6 })).toEqual({ accepted: true });
     expect(gig.canPlaceBarrier({ column: 0, row: 6 })).toEqual({ accepted: false, reason: "out-of-bounds" });
@@ -163,7 +173,7 @@ describe("the Planning Phase", () => {
 
     gig.placeBarrier({ column: 4, row: 6 });
     expect(gig.canPlaceBarrier({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "cell-occupied" });
-    expect(gig.canPlaceBarrier({ column: 7, row: 8 })).toEqual({ accepted: false, reason: "no-barriers-left" });
+    expect(gig.canPlaceBarrier({ column: 7, row: 8 })).toEqual({ accepted: false, reason: "over-budget" });
   });
 
   it("refuses to remove a Barrier from a cell that has none", () => {
@@ -171,7 +181,7 @@ describe("the Planning Phase", () => {
     gig.placeBarrier({ column: 4, row: 6 });
 
     expect(gig.removeBarrier({ column: 6, row: 6 })).toEqual({ accepted: false, reason: "no-barrier" });
-    expect(gig.snapshot().barriersRemaining).toBe(2);
+    expect(gig.snapshot().budgetRemaining).toBe(200);
   });
 
   it("locks the Barriers once the doors open", () => {
@@ -524,7 +534,7 @@ describe("the soft-body Crowd", () => {
 
 describe("Barriers", () => {
   it("never lets an Attendee pass through a Barrier", () => {
-    const venue = smallVenue({ capacity: 30, arrivalWindow: 6, attendeeRadius: 0.4, barrierAllowance: 2 });
+    const venue = smallVenue({ capacity: 30, arrivalWindow: 6, attendeeRadius: 0.4, budget: 200 });
     const gig = createGig(venue, SEED);
     // Two Barriers side by side across columns 2 to 7.
     for (const column of [3, 6]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
@@ -546,7 +556,7 @@ describe("Barriers", () => {
   });
 
   it("never lets an Attendee through a Barrier while the Crowd squeezes through a one-cell gap", () => {
-    const venue = smallVenue({ capacity: 40, arrivalWindow: 8, attendeeRadius: 0.4, barrierAllowance: 3 });
+    const venue = smallVenue({ capacity: 40, arrivalWindow: 8, attendeeRadius: 0.4, budget: 300 });
     const gig = createGig(venue, SEED);
     // A line across row 6 with a gap only at column 6, so the Crowd queues and presses against its edges.
     for (const column of [1, 4, 8]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
@@ -576,7 +586,7 @@ describe("routing around Barriers", () => {
     const venue = smallVenue({
       capacity: 3,
       arrivalWindow: 3,
-      barrierAllowance: 3,
+      budget: 300,
       // Minding a taken Spot enough to pick a free one along the Stage rather than queue.
       eagerness: eagerness({ crowdAversion: { least: 0.5, most: 0.5 } }),
     });
@@ -595,17 +605,17 @@ describe("routing around Barriers", () => {
   });
 
   it("refuses a Barrier that would cut the Entrance off from the front of the Floor", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 10 }), SEED);
+    const gig = createGig(smallVenue({ budget: 1000 }), SEED);
     // Row 6 covered from column 0 to 8, leaving the way up only at column 9.
     for (const column of [1, 4, 7]) expect(gig.placeBarrier({ column, row: 6 })).toEqual({ accepted: true });
 
     expect(gig.placeBarrier({ column: 8, row: 5 })).toEqual({ accepted: false, reason: "seals-entrance" });
     expect(gig.snapshot().barriers).toHaveLength(3);
-    expect(gig.snapshot().barriersRemaining).toBe(7);
+    expect(gig.snapshot().budgetRemaining).toBe(700);
   });
 
   it("allows Barriers that seal off a pocket nobody needs to reach", () => {
-    const gig = createGig(smallVenue({ barrierAllowance: 3 }), SEED);
+    const gig = createGig(smallVenue({ budget: 300 }), SEED);
 
     // Encloses columns 0 to 2 of row 5 against the left side of the Venue.
     expect(gig.placeBarrier({ column: 1, row: 4 })).toEqual({ accepted: true });
@@ -644,7 +654,7 @@ describe("Eagerness and Settling", () => {
       capacity: 1,
       attendeeSpeed: 2,
       eagerness: eagerness({ patience: patience(0.15) }),
-      barrierAllowance: 3,
+      budget: 300,
     });
     const gig = createGig(venue, SEED);
     // A long walk around a line of Barriers, with only a gap at the far side.
@@ -1578,7 +1588,7 @@ describe("Spots", () => {
     // A line across row 7 with a gap only at column 0; everyone wants to be in front of it.
     const venue = openVenue({
       capacity: 12,
-      barrierAllowance: 6,
+      budget: 600,
       eagerness: eagerness({ crowdAversion: { least: 1, most: 1 } }),
     });
     const gig = createGig(venue, SEED);
@@ -1903,7 +1913,7 @@ describe("pressure and Density", () => {
 
   it("lowers Density in front of a Barrier row placed across the Crowd, which absorbs the push from behind", () => {
     // A Crowd deep enough that plenty of it is still behind the Barriers once the front is full.
-    const venue = deepCrowdVenue({ capacity: 100, barrierAllowance: 2 });
+    const venue = deepCrowdVenue({ capacity: 100, budget: 200 });
     const open = createGig(venue, SEED);
     const withBarriers = createGig(venue, SEED);
     // Two staggered Barriers across the Crowd's middle with a gap at the right-hand side, so people still get through.
@@ -2280,7 +2290,7 @@ describe("determinism", () => {
       capacity: 40,
       arrivalWindow: 8,
       setLength: 30,
-      barrierAllowance: 2,
+      budget: 200,
     });
     const first = createGig(venue, SEED);
     const second = createGig(venue, SEED);
@@ -2365,7 +2375,7 @@ function wideVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfigurat
     capacity: 150,
     arrivalWindow: 15,
     setLength: 90,
-    barrierAllowance: 12,
+    budget: 1200,
     // Minding a packed Spot just enough to spread along the Stage.
     eagerness: eagerness({ patience: patience(12), crowdAversion: { least: 0.05, most: 0.05 } }),
     // Low enough that the open Floor's Crowd, pushing towards Spots along the Stage, still
@@ -2427,7 +2437,7 @@ describe("retry and reset", () => {
     return gig;
   }
 
-  it("retry returns to the Planning Phase with the same Barriers and the same number left, and nothing else left over", () => {
+  it("retry returns to the Planning Phase with the same Barriers and the same money left, and nothing else left over", () => {
     const gig = playedToShutdown();
 
     gig.retry();
@@ -2435,7 +2445,7 @@ describe("retry and reset", () => {
     const snapshot = gig.snapshot();
     expect(snapshot.phase).toBe("Planning");
     expect(snapshot.barriers).toEqual([{ cells: row(12, 1, 2, 3) }, { cells: row(12, 12, 13, 14) }]);
-    expect(snapshot.barriersRemaining).toBe(10);
+    expect(snapshot.budgetRemaining).toBe(1000);
     expect(snapshot.attendees).toEqual([]);
     expect(snapshot.crushes).toEqual([]);
     expect(snapshot.enjoyment).toBe(0);
@@ -2443,7 +2453,7 @@ describe("retry and reset", () => {
     expect(snapshot.score).toBeNull();
   });
 
-  it("reset returns to the Planning Phase with no Barriers and the full allowance, and nothing else left over", () => {
+  it("reset returns to the Planning Phase with no Barriers and the full budget, and nothing else left over", () => {
     const gig = playedToShutdown();
 
     gig.reset();
@@ -2451,7 +2461,7 @@ describe("retry and reset", () => {
     const snapshot = gig.snapshot();
     expect(snapshot.phase).toBe("Planning");
     expect(snapshot.barriers).toEqual([]);
-    expect(snapshot.barriersRemaining).toBe(12);
+    expect(snapshot.budgetRemaining).toBe(1200);
     expect(snapshot.attendees).toEqual([]);
     expect(snapshot.crushes).toEqual([]);
     expect(snapshot.enjoyment).toBe(0);
@@ -2610,7 +2620,7 @@ describe("the area beside the Stage", () => {
   it("is not a way to the front: Barriers covering the whole row in front of the Stage cut the Entrance off", () => {
     // The Stage covers columns 2–7 of rows 0–1, with the area beside it at columns 0–1 and 8–9.
     const gig = createGig(
-      smallVenue({ stage: { column: 2, row: 0, columns: 6, rows: 2 }, barrierAllowance: 3 }), SEED
+      smallVenue({ stage: { column: 2, row: 0, columns: 6, rows: 2 }, budget: 300 }), SEED
     );
 
     expect(gig.placeBarrier({ column: 3, row: 2 })).toEqual({ accepted: true });
@@ -2625,7 +2635,7 @@ describe("the area beside the Stage", () => {
       entrance: { column: 1, row: 11, columns: 1 },
       capacity: 6,
       arrivalWindow: 3,
-      barrierAllowance: 3,
+      budget: 300,
       eagerness: eagerness({ crowdAversion: { least: 0.5, most: 0.5 } }),
     });
     const gig = createGig(venue, SEED);

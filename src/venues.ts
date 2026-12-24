@@ -13,7 +13,8 @@ export const clubVenue: VenueConfiguration = {
   maxCompression: 0.3,
   separationRate: 20,
   crowdStiffness: 5,
-  barrierAllowance: 10,
+  budget: 1000,
+  prices: { barrier: 100 },
   // Prototype: how many standing still make a cell too full, least to most eager (see cellCapacity).
   cellCapacity: { least: 3, most: 4 },
   // Prototype: a Barrier holds people back only once the space beyond it is full for them.

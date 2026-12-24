@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  barriersLeftLabel,
+  budgetBlocksLit,
+  budgetLeftLabel,
   formatClock,
   formatPoints,
   formatSetTime,
@@ -40,11 +41,20 @@ describe("severityPercent", () => {
   });
 });
 
-describe("barriersLeftLabel", () => {
-  it("says Barrier for one and Barriers otherwise", () => {
-    expect(barriersLeftLabel(1)).toBe("1 Barrier left");
-    expect(barriersLeftLabel(4)).toBe("4 Barriers left");
-    expect(barriersLeftLabel(0)).toBe("0 Barriers left");
+describe("budgetLeftLabel", () => {
+  it("gives the money left in whole dollars", () => {
+    expect(budgetLeftLabel(1000)).toBe("$1,000 left");
+    expect(budgetLeftLabel(60)).toBe("$60 left");
+    expect(budgetLeftLabel(0)).toBe("$0 left");
+  });
+});
+
+describe("budgetBlocksLit", () => {
+  it("lights a block for each twentieth of the budget still left, rounding down", () => {
+    expect(budgetBlocksLit(1000, 1000)).toBe(20);
+    expect(budgetBlocksLit(600, 1000)).toBe(12);
+    expect(budgetBlocksLit(40, 1000)).toBe(0);
+    expect(budgetBlocksLit(0, 1000)).toBe(0);
   });
 });
 
