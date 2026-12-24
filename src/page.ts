@@ -2,28 +2,41 @@
  * The HTML around the Venue: the header, the tray and the result cards. It shows the
  * Gig's snapshot and holds no game rules.
  */
-import { hasEnded, type GigSnapshot, type Phase, type ScoreSnapshot, type VenueConfiguration } from "./gig";
+import { hasEnded, type GigSnapshot, type Phase, type Placeable, type ScoreSnapshot, type VenueConfiguration } from "./gig";
 import {
   BUDGET_BLOCKS,
   budgetBlocksLit,
   budgetLeftLabel,
+  formatMoney,
   formatPoints,
   formatSetTime,
   PHASE_TITLES,
-  PLANNING_HINT,
+  planningHint,
   scoreLines,
   SEVERITY_BLOCKS,
   SEVERITY_CRITICAL_PERCENT,
   severityBlocksLit,
   severityPercent,
+  TOOL_NAMES,
 } from "./format";
 import { venueScale } from "./layout";
+import { TOOLS } from "./placement";
+
+/** A small picture of each tool for its button in the tray, drawn in the button's text colour. */
+const TOOL_ICONS: Record<Placeable, string> = {
+  barrier:
+    '<svg width="30" height="18" viewBox="0 0 15 9"><path d="M0 0h15v2H0zM0 2h1v7H0zM14 2h1v7h-1zM4 2h1v5H4zM7 2h1v5H7zM10 2h1v5h-1zM1 6h13v1H1z"/></svg>',
+  smallBarrier:
+    '<svg width="10" height="18" viewBox="0 0 5 9"><path d="M0 0h5v2H0zM0 2h1v7H0zM4 2h1v7H4zM2 2h1v5H2zM1 6h3v1H1z"/></svg>',
+};
 
 export interface Page {
   /** The box the Venue's canvas goes in; result cards lie over it. */
   readonly venue: HTMLElement;
-  /** Shows a snapshot, with the refusal to show in place of the hint ("" for none). */
-  update(snapshot: GigSnapshot, refusal: string): void;
+  /** Shows a snapshot and the chosen tool, with the refusal to show in place of the hint ("" for none). */
+  update(snapshot: GigSnapshot, refusal: string, tool: Placeable): void;
+  /** Calls `handler` with the tool whenever the player picks one in the tray. */
+  onChooseTool(handler: (tool: Placeable) => void): void;
   /** Sizes the Venue's box for a canvas of this many pixels, to fit between header and tray. */
   fit(canvas: { width: number; height: number }): void;
 }
@@ -50,6 +63,7 @@ export function createPage(venue: VenueConfiguration): Page {
     running: element("running", HTMLElement),
     budgetLeft: element("budget-left", HTMLElement),
     budgetBar: element("budget-bar", HTMLElement),
+    tools: element("tools", HTMLElement),
     hint: element("hint", HTMLElement),
     severity: element("severity", HTMLElement),
     bar: element("bar", HTMLElement),
@@ -63,6 +77,15 @@ export function createPage(venue: VenueConfiguration): Page {
   if (!header) throw new Error("index.html is missing its header");
   el.budgetBar.innerHTML = "<i></i>".repeat(BUDGET_BLOCKS);
   const budgetBlocks = [...el.budgetBar.children];
+  el.tools.innerHTML = TOOLS.map(
+    (tool) =>
+      `<button type="button" role="radio" data-tool="${tool}">${TOOL_ICONS[tool]}<span>${TOOL_NAMES[tool]}<small>${formatMoney(venue.prices[tool])}</small></span></button>`,
+  ).join("");
+  const toolButtons = [...el.tools.querySelectorAll<HTMLButtonElement>("button")];
+  let chooseTool: (tool: Placeable) => void = () => {};
+  for (const button of toolButtons) {
+    button.addEventListener("click", () => chooseTool(button.dataset.tool as Placeable));
+  }
   el.bar.innerHTML = "<i></i>".repeat(SEVERITY_BLOCKS);
   const blocks = [...el.bar.children];
 
@@ -104,7 +127,7 @@ export function createPage(venue: VenueConfiguration): Page {
     if (lastCanvas) fit(lastCanvas);
   });
 
-  const update = (snapshot: GigSnapshot, refusal: string): void => {
+  const update = (snapshot: GigSnapshot, refusal: string, tool: Placeable): void => {
     const { phase } = snapshot;
     const planning = phase === "Planning";
     const ended = hasEnded(phase);
@@ -122,7 +145,11 @@ export function createPage(venue: VenueConfiguration): Page {
     setText(el.budgetLeft, budgetLeftLabel(snapshot.budgetRemaining));
     const budgetLit = budgetBlocksLit(snapshot.budgetRemaining, venue.budget);
     budgetBlocks.forEach((block, i) => block.classList.toggle("on", i < budgetLit));
-    setText(el.hint, refusal || PLANNING_HINT);
+    for (const button of toolButtons) {
+      const checked = String(button.dataset.tool === tool);
+      if (button.getAttribute("aria-checked") !== checked) button.setAttribute("aria-checked", checked);
+    }
+    setText(el.hint, refusal || planningHint(tool));
     el.hint.classList.toggle("error", refusal !== "");
 
     const percent = severityPercent(snapshot.totalSeverity, venue.maxSeverity);
@@ -142,7 +169,14 @@ export function createPage(venue: VenueConfiguration): Page {
     else el.panel.innerHTML = "";
   };
 
-  return { venue: el.venue, update, fit };
+  return {
+    venue: el.venue,
+    update,
+    fit,
+    onChooseTool(handler) {
+      chooseTool = handler;
+    },
+  };
 }
 
 function shutdownCard(): string {

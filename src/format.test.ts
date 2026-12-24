@@ -5,6 +5,7 @@ import {
   formatClock,
   formatPoints,
   formatSetTime,
+  planningHint,
   scoreLines,
   severityBlocksLit,
   severityPercent,
@@ -38,6 +39,13 @@ describe("severityPercent", () => {
     expect(severityPercent(15.3, 30)).toBe(51);
     expect(severityPercent(0.2, 30)).toBe(0);
     expect(severityPercent(45, 30)).toBe(100);
+  });
+});
+
+describe("planningHint", () => {
+  it("names the chosen tool", () => {
+    expect(planningHint("barrier")).toBe("Tap the Floor to place a Barrier. Tap anything placed to remove it.");
+    expect(planningHint("smallBarrier")).toBe("Tap the Floor to place a Small Barrier. Tap anything placed to remove it.");
   });
 });
 

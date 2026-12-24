@@ -10,12 +10,39 @@ const setup = () => {
 };
 
 describe("placing Barriers by press, slide and release", () => {
+  it("places a Small Barrier once that tool is chosen, and removes a Barrier of either size whatever the tool", () => {
+    const { gig, input } = setup();
+    input.tool = "smallBarrier";
+    input.press(cell(12, 15));
+    expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 15)], kind: "place", item: "smallBarrier" });
+    input.release(cell(12, 15), false);
+    expect(gig.snapshot().barriers).toEqual([{ cells: [cell(12, 15)], size: "small" }]);
+
+    gig.placeBarrier(cell(12, 18));
+    input.press(cell(13, 18));
+    expect(input.ghostFor(gig.snapshot())).toMatchObject({ kind: "remove", item: "barrier" });
+    input.release(cell(13, 18), false);
+    input.press(cell(12, 15));
+    expect(input.ghostFor(gig.snapshot())).toMatchObject({ kind: "remove", item: "smallBarrier" });
+    input.release(cell(12, 15), false);
+    expect(gig.snapshot().barriers).toEqual([]);
+  });
+
+  it("works the ghost out again when the tool changes under a resting pointer", () => {
+    const { gig, input } = setup();
+    input.move(cell(12, 15));
+    expect(input.ghostFor(gig.snapshot())?.cells).toHaveLength(3);
+    input.tool = "smallBarrier";
+    expect(input.ghostFor(gig.snapshot())?.cells).toEqual([cell(12, 15)]);
+  });
+
   it("shows a ghost on press and places the Barrier only on release", () => {
     const { gig, input } = setup();
     input.press(cell(12, 15));
     expect(input.ghostFor(gig.snapshot())).toEqual({
       cells: [cell(11, 15), cell(12, 15), cell(13, 15)],
       kind: "place",
+      item: "barrier",
     });
     expect(gig.snapshot().barriers).toHaveLength(0);
 
@@ -50,6 +77,7 @@ describe("placing Barriers by press, slide and release", () => {
     expect(input.ghostFor(gig.snapshot())).toEqual({
       cells: [cell(11, 15), cell(12, 15), cell(13, 15)],
       kind: "remove",
+      item: "barrier",
     });
     input.release(cell(13, 15), false);
     expect(gig.snapshot().barriers).toHaveLength(0);

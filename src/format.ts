@@ -1,5 +1,5 @@
 /** Wording and numbers for the page around the Venue. Holds no game rules. */
-import type { Phase, PlanningRefusal, ScoreSnapshot } from "./gig";
+import type { Phase, Placeable, PlanningRefusal, ScoreSnapshot } from "./gig";
 
 /** What the player is told when the Gig refuses a planning call. */
 export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
@@ -11,8 +11,16 @@ export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
   "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
 };
 
-/** The tray's hint during the Planning Phase, while no refusal is showing. */
-export const PLANNING_HINT = "Tap the Floor to place a Barrier. Tap a Barrier to remove it.";
+/** What each tool is called, in the tray and in the hint. */
+export const TOOL_NAMES: Record<Placeable, string> = {
+  barrier: "Barrier",
+  smallBarrier: "Small Barrier",
+};
+
+/** The tray's hint during the Planning Phase for the chosen tool, while no refusal is showing. */
+export function planningHint(tool: Placeable): string {
+  return `Tap the Floor to place a ${TOOL_NAMES[tool]}. Tap anything placed to remove it.`;
+}
 
 /** The header's title in each Phase. */
 export const PHASE_TITLES: Record<Phase, string> = {

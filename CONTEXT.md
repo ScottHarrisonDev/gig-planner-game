@@ -103,12 +103,16 @@ The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for t
 The part of a Gig before the Entrance opens, when the player places Barriers.
 
 **Budget**:
-The money the player has to spend during the Planning Phase ($1,000 in the club Venue). Everything placed costs its price (a Barrier $100), removing it refunds the price, and nothing may be placed that the money left won't cover.
+The money the player has to spend during the Planning Phase ($1,000 in the club Venue). Everything placed costs its price (a Barrier $100, a Small Barrier $40), removing it refunds the price, and nothing may be placed that the money left won't cover.
 _Avoid_: Allowance, money, cash
 
 **Barrier**:
 A fixed obstacle, three grid cells wide and one deep, that the player places on the Floor to steer Attendees. Each costs part of the Budget, and no layout may cut the Entrance off from the front of the Floor.
 _Avoid_: Fence, wall
+
+**Small Barrier**:
+A Barrier one grid cell wide and one deep, for $40 instead of $100. It follows every rule a Barrier does: it absorbs push, Attendees go round it, and it may be a front to Settle against. Where the glossary says Barrier, it means either size.
+_Avoid_: Post, bollard
 
 **Retry**:
 Going back from the end of a Gig (Shutdown or Complete) to the Planning Phase with the same Barriers, to play the Set again.

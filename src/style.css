@@ -12,7 +12,7 @@
   --error: #ffb3a6;
   --font: "Jersey 10", "Courier New", monospace;
   --header-height: 44px;
-  --tray-height: 204px;
+  --tray-height: 232px;
 }
 
 * {
@@ -126,9 +126,51 @@ h1 {
   line-height: 1;
 }
 
+/* What a press on the Floor places: one button per tool, the chosen one lit. */
+.tools {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+}
+
+.tools button {
+  min-height: 44px;
+  padding: 2px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 20px;
+  line-height: 0.9;
+  border-width: 3px;
+  border-color: var(--line);
+  text-align: left;
+}
+
+.tools button svg {
+  flex: none;
+  fill: currentColor;
+}
+
+.tools button small {
+  font-size: 17px;
+  color: var(--cyan);
+}
+
+.tools button[aria-checked="true"] {
+  color: var(--ground);
+  background: var(--cyan);
+  border-color: var(--ink);
+}
+
+.tools button[aria-checked="true"] small {
+  color: var(--ground);
+}
+
 #hint {
   margin: 0;
-  min-height: 46px;
+  min-height: 40px;
   display: flex;
   align-items: center;
 }
@@ -201,7 +243,15 @@ button.half {
 }
 
 /* The money left: lit blocks are money still to spend. */
+.bar.budget {
+  flex: 1;
+  max-width: 200px;
+  margin: 0;
+  gap: 2px;
+}
+
 .bar.budget i {
+  height: 10px;
   background: var(--slot);
 }
 
@@ -294,7 +344,7 @@ button.half {
 @media (max-height: 700px) {
   :root {
     --header-height: 36px;
-    --tray-height: 172px;
+    --tray-height: 204px;
   }
 
   #tray {
@@ -302,8 +352,12 @@ button.half {
   }
 
   #hint {
-    min-height: 44px;
+    min-height: 38px;
     font-size: 19px;
+  }
+
+  .tools button {
+    min-height: 40px;
   }
 
   .stat {

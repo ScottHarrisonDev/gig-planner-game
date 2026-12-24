@@ -165,7 +165,15 @@ export interface VenueConfiguration {
 export interface Prices {
   /** A Barrier, three cells wide. */
   readonly barrier: number;
+  /** A Small Barrier, one cell. */
+  readonly smallBarrier: number;
 }
+
+/** Something the player can place during the Planning Phase, named as in `Prices`. */
+export type Placeable = keyof Prices;
+
+/** A Barrier three cells wide, or a Small Barrier of one cell. */
+export type BarrierSize = "large" | "small";
 
 export interface DriftConfiguration {
   /** Seconds between an Attendee's looks for open space ahead: 0 turns drifting off. */
@@ -390,16 +398,21 @@ export interface GigSnapshot {
 export interface BarrierSnapshot {
   /** The cells the Barrier covers, left to right. */
   readonly cells: readonly Cell[];
+  /** A Barrier three cells wide, or a Small Barrier of one cell. */
+  readonly size: BarrierSize;
 }
 
 export interface Gig {
-  /** Places a Barrier centred on a cell during the Planning Phase (see `barrierCellsAt`). */
-  placeBarrier(cell: Cell): PlanningResult;
+  /**
+   * Places a Barrier centred on a cell during the Planning Phase (see `barrierCellsAt`):
+   * three cells wide unless `size` is "small".
+   */
+  placeBarrier(cell: Cell, size?: BarrierSize): PlanningResult;
   /**
    * What `placeBarrier` would answer for a cell, without placing anything, so a preview
    * can show whether a Barrier can go there.
    */
-  canPlaceBarrier(cell: Cell): PlanningResult;
+  canPlaceBarrier(cell: Cell, size?: BarrierSize): PlanningResult;
   /** Removes the whole Barrier covering a cell during the Planning Phase, refunding its price. */
   removeBarrier(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
@@ -525,6 +538,12 @@ interface Detour {
   readonly side: Side;
 }
 
+/** A Barrier the player has placed: its centre cell and its size. */
+interface PlacedBarrier {
+  readonly centre: Cell;
+  readonly size: BarrierSize;
+}
+
 /** The way round one end of a Barrier: the cell beside that end, and the way there from anywhere. */
 interface WayRound {
   readonly beside: Cell;
@@ -615,8 +634,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * an Attendee pressed into it always steps straight back out onto the Floor.
    */
   const aboveFloor: CellRegion = { column: 0, row: 0, columns: venue.floor.columns, rows: floorTop };
-  /** The centre cell of every Barrier placed, keyed by `cellKey`. */
-  const barriers = new Map<string, Cell>();
+  /** Every Barrier placed, keyed by the `cellKey` of its centre. */
+  const barriers = new Map<string, PlacedBarrier>();
   const attendees: Attendee[] = [];
   // Everything else belongs to one Set: `returnToPlanning` gives it its starting value,
   // both now and on a retry or reset, so nothing from one Set carries into the next.
@@ -1542,8 +1561,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * The way round one end of a Barrier: the Floor cell beside that end and a flow field
    * leading there. None if that cell is off the Floor, holds a Barrier, or is cut off.
    */
-  function wayRound(barrier: Cell, side: Side): WayRound | undefined {
-    const cells = barrierCellsAt(barrier);
+  function wayRound({ centre, size }: PlacedBarrier, side: Side): WayRound | undefined {
+    const cells = barrierCellsAt(centre, size);
     const end = side === "left" ? cells[0]! : cells[cells.length - 1]!;
     const beside = { column: end.column + (side === "left" ? -1 : 1), row: end.row };
     if (!isOpenFloor(beside) || !flowField.reachesFront(beside)) {
@@ -1694,20 +1713,22 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     return areas;
   }
 
-  /** Every Barrier's centre in row then column order, so the result never depends on placement order. */
-  function barrierCentres(): Cell[] {
-    return [...barriers.values()].sort((a, b) => a.row - b.row || a.column - b.column);
+  /** Every Barrier in row then column order of its centre, so the result never depends on placement order. */
+  function placedBarriers(): PlacedBarrier[] {
+    return [...barriers.values()].sort((a, b) => a.centre.row - b.centre.row || a.centre.column - b.centre.column);
   }
 
-  /** The centre of the Barrier covering a cell, if any. */
-  function barrierCovering(cell: Cell): Cell | undefined {
-    return [...barriers.values()].find((centre) => barrierCellsAt(centre).some((covered) => sameCell(covered, cell)));
+  /** The Barrier covering a cell, if any. */
+  function barrierCovering(cell: Cell): PlacedBarrier | undefined {
+    return [...barriers.values()].find(({ centre, size }) =>
+      barrierCellsAt(centre, size).some((covered) => sameCell(covered, cell)),
+    );
   }
 
-  /** The flow field to the front of the Floor around Barriers with the given centres. */
-  function flowFieldAround(centres: Iterable<Cell>): FlowField {
+  /** The flow field to the front of the Floor around some Barriers. */
+  function flowFieldAround(placed: Iterable<PlacedBarrier>): FlowField {
     const { floor, stage } = venue;
-    const covered = new Set([...centres].flatMap((centre) => barrierCellsAt(centre).map(cellKey)));
+    const covered = new Set([...placed].flatMap(({ centre, size }) => barrierCellsAt(centre, size).map(cellKey)));
     const isWalkable = (cell: Cell) => isFloorCell(cell) && !covered.has(cellKey(cell));
     return computeFlowField({
       columns: floor.columns,
@@ -1734,7 +1755,9 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
   /** The money spent on everything placed so far. */
   function spent(): number {
-    return barriers.size * venue.prices.barrier;
+    let total = 0;
+    for (const { size } of barriers.values()) total += venue.prices[barrierPlaceable(size)];
+    return total;
   }
 
   /** The money still to spend from the budget. */
@@ -1742,17 +1765,17 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     return venue.budget - spent();
   }
 
-  /** Whether a Barrier could be placed centred on a cell, and if not, why not. */
-  function checkPlacement(centre: Cell): PlanningResult {
+  /** Whether a Barrier of a size could be placed centred on a cell, and if not, why not. */
+  function checkPlacement(centre: Cell, size: BarrierSize = "large"): PlanningResult {
     if (phase !== "Planning") return refused("not-planning");
-    const cells = barrierCellsAt(centre);
+    const cells = barrierCellsAt(centre, size);
     if (!cells.every(isFloorCell)) return refused("out-of-bounds");
     const entrance = entranceCells();
     const taken = (cell: Cell) =>
       barrierCovering(cell) !== undefined || entrance.some((entranceCell) => sameCell(cell, entranceCell));
     if (cells.some(taken)) return refused("cell-occupied");
-    if (venue.prices.barrier > budgetRemaining()) return refused("over-budget");
-    const flowFieldWithBarrier = flowFieldAround([...barriers.values(), centre]);
+    if (venue.prices[barrierPlaceable(size)] > budgetRemaining()) return refused("over-budget");
+    const flowFieldWithBarrier = flowFieldAround([...barriers.values(), { centre, size }]);
     if (!entrance.every((entranceCell) => flowFieldWithBarrier.reachesFront(entranceCell))) {
       return refused("seals-entrance");
     }
@@ -1760,9 +1783,9 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   return {
-    placeBarrier(cell) {
-      const result = checkPlacement(cell);
-      if (result.accepted) barriers.set(cellKey(cell), { column: cell.column, row: cell.row });
+    placeBarrier(cell, size = "large") {
+      const result = checkPlacement(cell, size);
+      if (result.accepted) barriers.set(cellKey(cell), { centre: { column: cell.column, row: cell.row }, size });
       return result;
     },
 
@@ -1770,25 +1793,28 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 
     removeBarrier(cell) {
       if (phase !== "Planning") return refused("not-planning");
-      const centre = barrierCovering(cell);
-      if (!centre) return refused("no-barrier");
-      barriers.delete(cellKey(centre));
+      const barrier = barrierCovering(cell);
+      if (!barrier) return refused("no-barrier");
+      barriers.delete(cellKey(barrier.centre));
       return { accepted: true };
     },
 
     openDoors() {
       if (phase !== "Planning") return;
       phase = "Running";
-      const centres = barrierCentres();
-      barrierRegions = centres.map(barrierRegionAt);
+      const placed = placedBarriers();
+      barrierRegions = placed.map(({ centre, size }) => barrierRegionAt(centre, size));
       pushAbsorbers = [venue.stage, ...barrierRegions];
-      flowField = flowFieldAround(centres);
+      flowField = flowFieldAround(placed);
       barrierAtCell = [];
-      for (const centre of centres) {
-        for (const cell of barrierCellsAt(centre)) barrierAtCell[cellIndex(cell)] = centre;
+      for (const { centre, size } of placed) {
+        for (const cell of barrierCellsAt(centre, size)) barrierAtCell[cellIndex(cell)] = centre;
       }
       waysRound = new Map(
-        centres.map((centre) => [cellKey(centre), { left: wayRound(centre, "left"), right: wayRound(centre, "right") }]),
+        placed.map((barrier) => [
+          cellKey(barrier.centre),
+          { left: wayRound(barrier, "left"), right: wayRound(barrier, "right") },
+        ]),
       );
       spotCells = [];
       for (let row = 0; row < venue.floor.rows; row++) {
@@ -1846,7 +1872,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         phase,
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
-        barriers: barrierCentres().map((centre) => ({ cells: barrierCellsAt(centre) })),
+        barriers: placedBarriers().map(({ centre, size }) => ({ cells: barrierCellsAt(centre, size), size })),
         budgetRemaining: budgetRemaining(),
         density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, eagerness, edgePreference, spot, settled, enjoyment }) => ({
@@ -1870,20 +1896,26 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
 }
 
 /**
- * How many cells wide a Barrier is. Every Barrier is horizontal and one cell deep, and
- * is placed by its centre cell, so the width must be odd.
+ * How many cells wide a Barrier of each size is. Every Barrier is horizontal and one cell
+ * deep, and is placed by its centre cell, so each width must be odd.
  */
-export const BARRIER_WIDTH = 3;
+export const BARRIER_WIDTHS: Readonly<Record<BarrierSize, number>> = { large: 3, small: 1 };
 
 /** The cells a Barrier centred on a cell covers, left to right, whether or not it could go there. */
-export function barrierCellsAt(centre: Cell): Cell[] {
-  const { column, row } = barrierRegionAt(centre);
-  return Array.from({ length: BARRIER_WIDTH }, (_, offset) => ({ column: column + offset, row }));
+export function barrierCellsAt(centre: Cell, size: BarrierSize = "large"): Cell[] {
+  const { column, row, columns } = barrierRegionAt(centre, size);
+  return Array.from({ length: columns }, (_, offset) => ({ column: column + offset, row }));
 }
 
-/** The region a Barrier centred on a cell covers. */
-function barrierRegionAt(centre: Cell): CellRegion {
-  return { column: centre.column - (BARRIER_WIDTH - 1) / 2, row: centre.row, columns: BARRIER_WIDTH, rows: 1 };
+/** The region a Barrier of a size centred on a cell covers. */
+function barrierRegionAt(centre: Cell, size: BarrierSize): CellRegion {
+  const width = BARRIER_WIDTHS[size];
+  return { column: centre.column - (width - 1) / 2, row: centre.row, columns: width, rows: 1 };
+}
+
+/** Which price a Barrier of a size is bought at. */
+export function barrierPlaceable(size: BarrierSize): Placeable {
+  return size === "small" ? "smallBarrier" : "barrier";
 }
 
 /**

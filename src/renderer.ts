@@ -1,7 +1,7 @@
 import p5 from "p5";
 import type { Cell, Gig, VenueConfiguration } from "./gig";
 import type { Page } from "./page";
-import { createPlacementInput, cursorStart, moveCursor } from "./placement";
+import { createPlacementInput, cursorStart, moveCursor, TOOLS } from "./placement";
 import { artSize, cellAtPoint, createPixelClub } from "./pixel-club-art";
 
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
@@ -38,6 +38,9 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
     /** Read each frame, so a change in the system setting takes effect at once. */
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let accumulator = 0;
+    page.onChooseTool((tool) => {
+      input.tool = tool;
+    });
 
     p.setup = () => {
       const canvas = p.createCanvas(size.width, size.height);
@@ -50,7 +53,8 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       element.setAttribute(
         "aria-label",
         "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom. " +
-          "While planning, use the arrow keys to choose a cell and Enter to place or remove a Barrier.",
+          "While planning, use the arrow keys to choose a cell and Enter to place or remove a Barrier. " +
+          "Number keys choose what to place.",
       );
       const cellUnder = (event: PointerEvent): Cell | null =>
         cellAtPoint({ x: event.clientX, y: event.clientY }, element.getBoundingClientRect(), venue);
@@ -81,7 +85,10 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       element.addEventListener("keydown", (event) => {
         if (gig.snapshot().phase !== "Planning") return;
         const moved = moveCursor(cursor, event.key, venue);
-        if (moved) {
+        const tool = TOOLS[Number(event.key) - 1];
+        if (tool) {
+          input.tool = tool;
+        } else if (moved) {
           cursor = moved;
           input.move(cursor);
         } else if (event.key === "Enter" || event.key === " ") {
@@ -111,7 +118,7 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
         showHeat,
         ghost: input.ghostFor(snapshot),
       });
-      page.update(snapshot, input.refusal);
+      page.update(snapshot, input.refusal, input.tool);
     };
   }, page.venue);
 

@@ -1,16 +1,20 @@
 /**
  * Placing Barriers by press, slide and release. Pressing on the Floor shows a ghost of
- * what letting go would do, sliding moves it, and letting go places or removes a
- * Barrier. Sliding off the Floor cancels the press. From the keyboard, the arrow keys
- * move the ghost and Enter or Space does what it shows. It turns gestures and keys into
- * planning calls and holds no game rules: the Gig decides what is allowed.
+ * what letting go would do, sliding moves it, and letting go places whatever tool is
+ * chosen, or removes what is already there. Sliding off the Floor cancels the press. From
+ * the keyboard, the arrow keys move the ghost and Enter or Space does what it shows. It
+ * turns gestures and keys into planning calls and holds no game rules: the Gig decides
+ * what is allowed.
  */
 import {
   barrierCellsAt,
+  type BarrierSize,
   type BarrierSnapshot,
   type Cell,
   type Gig,
   type GigSnapshot,
+  type Placeable,
+  type PlanningResult,
   type VenueConfiguration,
 } from "./gig";
 import { REFUSAL_MESSAGES } from "./format";
@@ -20,7 +24,12 @@ export interface Ghost {
   /** The cells the ghost covers: the new Barrier's, or the whole Barrier that would go. */
   readonly cells: readonly Cell[];
   readonly kind: "place" | "refused" | "remove";
+  /** What would be placed, or what is there to remove. */
+  readonly item: Placeable;
 }
+
+/** Every tool, in the order the tray shows them. */
+export const TOOLS: readonly Placeable[] = ["barrier", "smallBarrier"];
 
 export interface PlacementInput {
   /** A pointer pressed on the canvas, over a Floor cell or not (null). */
@@ -40,6 +49,18 @@ export interface PlacementInput {
   ghostFor(snapshot: GigSnapshot): Ghost | null;
   /** The message for the last refused call, until the next accepted one; "" for none. */
   readonly refusal: string;
+  /** What a press on open Floor places. A Barrier to start with. */
+  tool: Placeable;
+}
+
+/** The size of Barrier a tool places. */
+function barrierSizeOf(tool: Placeable): BarrierSize {
+  return tool === "smallBarrier" ? "small" : "large";
+}
+
+/** The tool that places a Barrier of this size. */
+function toolForBarrier(barrier: BarrierSnapshot): Placeable {
+  return barrier.size === "small" ? "smallBarrier" : "barrier";
 }
 
 /** The Barrier covering a cell, if any. */
@@ -85,10 +106,19 @@ export function createPlacementInput(gig: Gig): PlacementInput {
   let aimedAt: Cell | null = null;
   let ghost: Ghost | null = null;
   let refusal = "";
-  /** The Phase and Barrier layout the ghost was worked out for. */
+  let tool: Placeable = "barrier";
+  /** The Phase, tool and layout the ghost was worked out for. */
   let aimedLayout = "";
   const layoutOf = (snapshot: GigSnapshot): string =>
-    `${snapshot.phase} ${snapshot.barriers.map(({ cells }) => `${cells[0]?.column},${cells[0]?.row}`).join(" ")}`;
+    `${snapshot.phase} ${tool} ${snapshot.barriers.map(({ cells }) => `${cells[0]?.column},${cells[0]?.row}`).join(" ")}`;
+
+  /** What placing the chosen tool on a cell would do, or does when `place` is set. */
+  const placeTool = (cell: Cell, place: boolean): PlanningResult => {
+    const size = barrierSizeOf(tool);
+    return place ? gig.placeBarrier(cell, size) : gig.canPlaceBarrier(cell, size);
+  };
+  /** The cells the chosen tool would cover, placed on a cell. */
+  const toolCells = (cell: Cell): Cell[] => barrierCellsAt(cell, barrierSizeOf(tool));
 
   /**
    * Works out the ghost for a cell. The Gig's check routes around every Barrier, so it
@@ -105,8 +135,8 @@ export function createPlacementInput(gig: Gig): PlacementInput {
     }
     const existing = barrierCovering(snapshot, cell);
     ghost = existing
-      ? { cells: existing.cells, kind: "remove" }
-      : { cells: barrierCellsAt(cell), kind: gig.canPlaceBarrier(cell).accepted ? "place" : "refused" };
+      ? { cells: existing.cells, kind: "remove", item: toolForBarrier(existing) }
+      : { cells: toolCells(cell), kind: placeTool(cell, false).accepted ? "place" : "refused", item: tool };
   };
 
   return {
@@ -125,7 +155,7 @@ export function createPlacementInput(gig: Gig): PlacementInput {
     },
     release(cell, keepGhost) {
       if (pressed && cell && gig.snapshot().phase === "Planning") {
-        const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
+        const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : placeTool(cell, true);
         refusal = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
       }
       pressed = false;
@@ -149,6 +179,13 @@ export function createPlacementInput(gig: Gig): PlacementInput {
     },
     get refusal() {
       return refusal;
+    },
+    get tool() {
+      return tool;
+    },
+    set tool(chosen) {
+      tool = chosen;
+      refusal = "";
     },
   };
 }
