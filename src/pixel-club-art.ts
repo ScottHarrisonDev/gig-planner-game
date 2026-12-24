@@ -63,7 +63,32 @@ export const PALETTE = {
   alert: "#fff3b8",
   danger: "#c22f2a",
   refused: "#ff5a4a",
+  calm: "#d4ff3a",
 } as const;
+
+/**
+ * The art pixels of a dashed ring round the middle of a cell, `radius` cells out: where
+ * Security calm the Crowd. Every pixel is whole, and the dashes are 3 pixels on, 3 off.
+ */
+export function calmRingPixels(cell: Cell, radius: number): { x: number; y: number }[] {
+  const cx = (cell.column + 0.5) * CELL;
+  const cy = RIG_HEIGHT + (cell.row + 0.5) * CELL;
+  const r = radius * CELL;
+  const steps = Math.max(8, Math.ceil(2 * Math.PI * r));
+  const seen = new Set<string>();
+  const pixels: { x: number; y: number }[] = [];
+  for (let i = 0; i < steps; i++) {
+    if (i % 6 >= 3) continue;
+    const angle = (i / steps) * 2 * Math.PI;
+    const x = Math.round(cx + r * Math.cos(angle));
+    const y = Math.round(cy + r * Math.sin(angle));
+    const key = `${x},${y}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pixels.push({ x, y });
+  }
+  return pixels;
+}
 
 /**
  * Heat glow, by Density as a multiple of the Venue's `densityThreshold`. From 1 up (orange
@@ -241,6 +266,11 @@ export const DRUMMER: Sprite = ["..CC......CC..", ".CCCC....CCCC.", "..CC.HHHH.C
 export const GUITARIST: Sprite = ["...HHHH...", "..HHHHHH..", "...SSSS...", "..TTTTTT..", ".STTTTTTS.", ".STGGTTSS.", ".GGGGNNNN.", "..GGPP....", "...PPPP...", "...P..P..."];
 export const SINGER: Sprite = ["...HHHH.....", "..HHHHHH.M..", "...SSSS.MM..", "..TTTTTTS...", ".STTTTTT....", ".S.TTTT.....", "...PPPP.....", "...P..P....."];
 export const WARNING: Sprite = ["....R....", "...RRR...", "...RWR...", "..RRWRR..", "..RRWRR..", ".RRRRRRR.", ".RRRWRRR.", "RRRRRRRRR"];
+/** Security from above, in a cap and hi-vis vest. O outline, K orange cap, S skin, Y vest, W reflective stripes, P legs. */
+export const SECURITY: Sprite = [".OOOOOO.", "OKKKKKKO", "OOSSSSOO", "OYWYYWYO", "SYWYYWYS", "OYWYYWYO", ".OYYYYO.", ".OPOOPO."];
+const SECURITY_COLOURS = { O: "#150a1f", K: "#ff8a2a", S: "#c57f58", Y: "#d4ff3a", W: "#f7f1ff", P: "#2a2236" } as const;
+export const SECURITY_WIDTH = 8;
+export const SECURITY_HEIGHT = 8;
 export const AMP: Sprite = ["KKKKKKKKKK", "KGGKGGKKRK", "KKKKKKKKKK", "KGGGGGGGGK", "KGWGGGGWGK", "KGGGGGGGGK", "KGGGGGGGGK", "KKKKKKKKKK"];
 /** 5 x 7 lettering for the few words and numbers drawn on the Venue itself. */
 const GLYPHS: Readonly<Record<string, Sprite>> = {
@@ -397,6 +427,29 @@ export function createPixelClub(venue: VenueConfiguration) {
       rect(ctx, (i + shift) % 2 ? PALETTE.magenta : PALETTE.cyan, stage.x + 4 + i * 6, stage.bottom - 3, 4, 2);
   };
 
+  /** Security standing on a cell, feet at the bottom of the cell like an Attendee's. */
+  const drawSecurity = (ctx: Ctx, cell: Cell): void => {
+    drawSprite(ctx, SECURITY, SECURITY_COLOURS, cell.column * CELL, RIG_HEIGHT + cell.row * CELL - 1);
+  };
+
+  /** Pixels of the calm ring round each cell, worked out once per cell and radius. */
+  const ringCache = new Map<string, { x: number; y: number }[]>();
+  const calmRadius = venue.security?.radius ?? 0;
+  /** The dashed ring where Security on a cell calm the Crowd, faint so the Crowd shows through. */
+  const drawCalmRing = (ctx: Ctx, cell: Cell, alpha: number): void => {
+    if (calmRadius <= 0) return;
+    const key = `${cell.column},${cell.row}`;
+    let pixels = ringCache.get(key);
+    if (!pixels) {
+      pixels = calmRingPixels(cell, calmRadius);
+      ringCache.set(key, pixels);
+    }
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = PALETTE.calm;
+    for (const { x, y } of pixels) ctx.fillRect(x, y, 1, 1);
+    ctx.globalAlpha = 1;
+  };
+
   const drawBarrier = (ctx: Ctx, x: number, y: number, w: number): void => {
     rect(ctx, PALETTE.barrierShadow, x, y + 7, w, 2);
     rect(ctx, PALETTE.barrierBody, x, y + 1, w, 6);
@@ -479,8 +532,10 @@ export function createPixelClub(venue: VenueConfiguration) {
     const w = ghost.cells.length * CELL;
     if (ghost.kind === "place") {
       ctx.globalAlpha = 0.6;
-      drawBarrier(ctx, x, y, w);
+      if (ghost.item === "security") drawSecurity(ctx, first);
+      else drawBarrier(ctx, x, y, w);
       ctx.globalAlpha = 1;
+      if (ghost.item === "security") drawCalmRing(ctx, first, 0.9);
     } else if (ghost.kind === "refused") {
       ctx.globalAlpha = 0.9;
       rect(ctx, PALETTE.danger, x, y, w, CELL);
@@ -515,6 +570,9 @@ export function createPixelClub(venue: VenueConfiguration) {
       if (!first) continue;
       // A Barrier's rail sits near the top of its cell and its shadow at the bottom, so it is ordered by its foot.
       items.push({ y: first.row + 0.8, draw: () => drawBarrier(ctx, first.column * CELL, RIG_HEIGHT + first.row * CELL, cells.length * CELL) });
+    }
+    for (const post of snapshot.security) {
+      items.push({ y: post.row + 0.9, draw: () => drawSecurity(ctx, post) });
     }
     for (const { id, position, settled } of snapshot.attendees) {
       // Walking changes legs 5 times a second; Settled Attendees hop 3 times a second, each to their own beat.
@@ -551,6 +609,8 @@ export function createPixelClub(venue: VenueConfiguration) {
       }),
     );
     if (showHeat && snapshot.phase !== "Planning") drawHeat(ctx);
+    // Where Security calm the Crowd: clear while planning, faint once the doors open.
+    for (const post of snapshot.security) drawCalmRing(ctx, post, snapshot.phase === "Planning" ? 0.7 : 0.35);
     // The Crushes stay in view after a Shutdown, to show what went wrong.
     if (snapshot.phase === "Running") drawGroups(ctx, snapshot);
     if (snapshot.phase === "Running" || shut) drawCrushes(ctx, snapshot, time, still || shut);

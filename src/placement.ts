@@ -29,7 +29,7 @@ export interface Ghost {
 }
 
 /** Every tool, in the order the tray shows them. */
-export const TOOLS: readonly Placeable[] = ["barrier", "smallBarrier"];
+export const TOOLS: readonly Placeable[] = ["barrier", "smallBarrier", "security"];
 
 export interface PlacementInput {
   /** A pointer pressed on the canvas, over a Floor cell or not (null). */
@@ -68,6 +68,11 @@ export function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnaps
   return snapshot.barriers.find((barrier) =>
     barrier.cells.some((covered) => covered.column === cell.column && covered.row === cell.row),
   );
+}
+
+/** Whether Security stand on a cell. */
+export function securityOn(snapshot: GigSnapshot, cell: Cell): boolean {
+  return snapshot.security.some((post) => post.column === cell.column && post.row === cell.row);
 }
 
 /** The keys that move the keyboard's aim, as steps in columns and rows. */
@@ -110,15 +115,24 @@ export function createPlacementInput(gig: Gig): PlacementInput {
   /** The Phase, tool and layout the ghost was worked out for. */
   let aimedLayout = "";
   const layoutOf = (snapshot: GigSnapshot): string =>
-    `${snapshot.phase} ${tool} ${snapshot.barriers.map(({ cells }) => `${cells[0]?.column},${cells[0]?.row}`).join(" ")}`;
+    `${snapshot.phase} ${tool} ${snapshot.barriers.map(({ cells }) => `${cells[0]?.column},${cells[0]?.row}`).join(" ")}` +
+    ` ${snapshot.security.map(({ column, row }) => `${column},${row}`).join(" ")}`;
 
   /** What placing the chosen tool on a cell would do, or does when `place` is set. */
   const placeTool = (cell: Cell, place: boolean): PlanningResult => {
+    if (tool === "security") return place ? gig.placeSecurity(cell) : gig.canPlaceSecurity(cell);
     const size = barrierSizeOf(tool);
     return place ? gig.placeBarrier(cell, size) : gig.canPlaceBarrier(cell, size);
   };
   /** The cells the chosen tool would cover, placed on a cell. */
-  const toolCells = (cell: Cell): Cell[] => barrierCellsAt(cell, barrierSizeOf(tool));
+  const toolCells = (cell: Cell): Cell[] => (tool === "security" ? [cell] : barrierCellsAt(cell, barrierSizeOf(tool)));
+  /** Removes whatever is placed on a cell, or places the chosen tool there. */
+  const placeOrRemove = (cell: Cell): PlanningResult => {
+    const snapshot = gig.snapshot();
+    if (securityOn(snapshot, cell)) return gig.removeSecurity(cell);
+    if (barrierCovering(snapshot, cell)) return gig.removeBarrier(cell);
+    return placeTool(cell, true);
+  };
 
   /**
    * Works out the ghost for a cell. The Gig's check routes around every Barrier, so it
@@ -134,9 +148,11 @@ export function createPlacementInput(gig: Gig): PlacementInput {
       return;
     }
     const existing = barrierCovering(snapshot, cell);
-    ghost = existing
-      ? { cells: existing.cells, kind: "remove", item: toolForBarrier(existing) }
-      : { cells: toolCells(cell), kind: placeTool(cell, false).accepted ? "place" : "refused", item: tool };
+    ghost = securityOn(snapshot, cell)
+      ? { cells: [cell], kind: "remove", item: "security" }
+      : existing
+        ? { cells: existing.cells, kind: "remove", item: toolForBarrier(existing) }
+        : { cells: toolCells(cell), kind: placeTool(cell, false).accepted ? "place" : "refused", item: tool };
   };
 
   return {
@@ -155,7 +171,7 @@ export function createPlacementInput(gig: Gig): PlacementInput {
     },
     release(cell, keepGhost) {
       if (pressed && cell && gig.snapshot().phase === "Planning") {
-        const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : placeTool(cell, true);
+        const result = placeOrRemove(cell);
         refusal = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
       }
       pressed = false;

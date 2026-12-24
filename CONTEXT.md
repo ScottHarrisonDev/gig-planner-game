@@ -103,7 +103,7 @@ The result of a completed Gig: the Crowd's total Enjoyment minus a penalty for t
 The part of a Gig before the Entrance opens, when the player places Barriers.
 
 **Budget**:
-The money the player has to spend during the Planning Phase ($1,000 in the club Venue). Everything placed costs its price (a Barrier $100, a Small Barrier $40), removing it refunds the price, and nothing may be placed that the money left won't cover.
+The money the player has to spend during the Planning Phase ($1,000 in the club Venue). Everything placed costs its price (a Barrier $100, a Small Barrier $40, Security $300), removing it refunds the price, and nothing may be placed that the money left won't cover.
 _Avoid_: Allowance, money, cash
 
 **Barrier**:
@@ -114,8 +114,15 @@ _Avoid_: Fence, wall
 A Barrier one grid cell wide and one deep, for $40 instead of $100. It follows every rule a Barrier does: it absorbs push, Attendees go round it, and it may be a front to Settle against. Where the glossary says Barrier, it means either size.
 _Avoid_: Post, bollard
 
+**Security**:
+A steward the player stations on one Floor cell during the Planning Phase, for $300. Security calm every Attendee within a few cells of them (3 in the club Venue, shown as a ring): a calmed Attendee pushes only a third as hard, and one who is blocked Settles at once instead of pushing on. Security never block anyone's way and never absorb push, so unlike a Barrier they are never something to be crushed against.
+_Avoid_: Steward, bouncer, guard
+
+**Calmed**:
+The state of an Attendee standing within Security's ring.
+
 **Retry**:
 Going back from the end of a Gig (Shutdown or Complete) to the Planning Phase with the same Barriers, to play the Set again.
 
 **Reset**:
-Going back from the end of a Gig to the Planning Phase with every Barrier cleared and the full Budget restored.
+Going back from the end of a Gig to the Planning Phase with every Barrier and Security cleared and the full Budget restored.

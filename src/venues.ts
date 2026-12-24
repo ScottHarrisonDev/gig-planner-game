@@ -14,7 +14,7 @@ export const clubVenue: VenueConfiguration = {
   separationRate: 20,
   crowdStiffness: 5,
   budget: 1000,
-  prices: { barrier: 100, smallBarrier: 40 },
+  prices: { barrier: 100, smallBarrier: 40, security: 300 },
   // Prototype: how many standing still make a cell too full, least to most eager (see cellCapacity).
   cellCapacity: { least: 3, most: 4 },
   // Prototype: a Barrier holds people back only once the space beyond it is full for them.
@@ -23,6 +23,8 @@ export const clubVenue: VenueConfiguration = {
   groupLean: { crowdedAt: 3, safeSize: 30, strength: 0.15 },
   // Prototype: a crowd still walking pushes a fifth as hard, so moving lines don't crush.
   walkingPush: 0.2,
+  // Security calm everyone within 3 cells: they push a third as hard, and Settle when held up.
+  security: { radius: 3, pushShare: 0.33, settleBlocked: true },
   eagerness: {
     draws: 3,
     speed: { least: 0.6, most: 1.4 },

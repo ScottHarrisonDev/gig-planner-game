@@ -4,6 +4,8 @@ import {
   artSize,
   attendeeVariant,
   beamsLit,
+  calmRingPixels,
+  CELL,
   cellAtPoint,
   HEAT_BLOCK,
   heatColour,
@@ -14,6 +16,22 @@ import {
   VARIANTS,
 } from "./pixel-club-art";
 import { clubVenue } from "./venues";
+
+describe("calmRingPixels", () => {
+  it("dashes a ring of whole pixels the given number of cells out from the middle of the cell", () => {
+    const pixels = calmRingPixels({ column: 12, row: 5 }, 3);
+    const cx = 12.5 * CELL;
+    const cy = RIG_HEIGHT + 5.5 * CELL;
+    expect(pixels.length).toBeGreaterThan(50);
+    for (const { x, y } of pixels) {
+      expect(Number.isInteger(x) && Number.isInteger(y)).toBe(true);
+      expect(Math.abs(Math.hypot(x - cx, y - cy) - 3 * CELL)).toBeLessThanOrEqual(1);
+    }
+    expect(new Set(pixels.map(({ x, y }) => `${x},${y}`)).size).toBe(pixels.length);
+    // Dashed, so well short of a full ring's worth of pixels.
+    expect(pixels.length).toBeLessThan(2 * Math.PI * 3 * CELL * 0.7);
+  });
+});
 
 describe("artSize", () => {
   it("is 8 art pixels a cell plus a 12 pixel rig strip", () => {

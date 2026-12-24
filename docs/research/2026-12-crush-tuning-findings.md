@@ -207,3 +207,27 @@ Conclusions:
 - R15 still completes on seeds 1–4 but with much less headroom (up to 27 of 30), and Scores below R10 on every seed because of its Severity penalty: on seed 3 its Enjoyment is slightly higher than R10's. Holding the Crowd far back is no longer the safe choice.
 - A Settled Attendee straight behind the middle of a Barrier can't drift (both diagonals are Barrier), and drift picks at random between equally good cells, so some drift into those dead ends.
 - Two or three Barriers in the Front Zone (for example at row 6) behave as before: everyone is content there, and the Gig ends in a Shutdown at about 33–44s, as it did before #33.
+
+## Follow-up: Security (2026-12-24)
+
+Security was added with a Budget ($1,000; Barrier $100, Small Barrier $40, Security $300). Measured on the club Venue as of the prototype commit `bcba632` (cell capacity, Barriers that hold only when full, Group lean all on), step 1/60, `maxSeverity` set very high, seeds 1–3. Security calm a radius of 3 cells: calmed Attendees push at `pushShare` 0.33 of their strength and Settle at once when blocked (`settleBlocked`). Security sit at row 5: S1 `{12,5}`; S2 `{7,5} {16,5}`; S3 `{5,5} {12,5} {19,5}`. B3 is 3 Barriers across row 8; B4 is `{3,9} {9,9} {15,9} {21,9}`; R10 and L6 are as in the #32 section.
+
+| Layout | Cost | Total Severity | Enjoyment |
+|---|---|---|---|
+| empty | $0 | 104–169 | 30.2–30.5k |
+| S1 | $300 | 78–154 | 30.3–30.6k |
+| S2 | $600 | 21–65 | 30.6–31.0k |
+| S3 | $900 | 0–10 | 30.9–31.0k |
+| B3 | $300 | 48–107 | 30.0–30.2k |
+| B3 + S2 | $900 | 1.8–4.2 | 29.8–29.9k |
+| B4 + S2 | $1,000 | 22–41 | 30.2–30.6k |
+| R10 (7 Barriers) | $700 | 0 | 28.3–29.7k |
+| R10 + S1 | $1,000 | 0–0.3 | 27.5–30.1k |
+| L6 + S1 (6 Barriers) | $900 | 0–0.3 | 28.6–29.6k |
+
+Note that on this commit the empty layout totals about 100–170, well under the 320–440 of the #32 and #33 sections, and three of the difficulty tests (3 across row 5 on seeds 1 and 3, and R15 scoring below R10 on seed 1) already fail before any Security work.
+
+Conclusions:
+
+- One Security alone is a weak buy; three across the front survive, and keep the Crowd at the front, so they earn the most Enjoyment of any safe layout but with more spread across seeds (up to a third of the limit). Barriers far back are cheaper and steadier but hold people back. That is the intended trade-off.
+- Security work only through push and Settling, so they never become a surface to be crushed against, the problem that made Barriers in the Crowd harmful (see "Why Barriers don't help").

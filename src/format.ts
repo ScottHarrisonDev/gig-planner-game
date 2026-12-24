@@ -4,10 +4,11 @@ import type { Phase, Placeable, PlanningRefusal, ScoreSnapshot } from "./gig";
 /** What the player is told when the Gig refuses a planning call. */
 export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
   "over-budget": "Not enough money left: remove something to free some up.",
-  "cell-occupied": "A Barrier can't overlap another Barrier or the Entrance.",
+  "cell-occupied": "That would overlap a Barrier, Security or the Entrance.",
   "out-of-bounds": "Barriers must fit on the Floor.",
   "no-barrier": "There is no Barrier there to remove.",
-  "not-planning": "The doors are open: Barriers are locked.",
+  "no-security": "There is no Security there to remove.",
+  "not-planning": "The doors are open: the layout is locked.",
   "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
 };
 
@@ -15,10 +16,19 @@ export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
 export const TOOL_NAMES: Record<Placeable, string> = {
   barrier: "Barrier",
   smallBarrier: "Small Barrier",
+  security: "Security",
+};
+
+/** What each tool's button in the tray says: short, to fit three across a phone. */
+export const TOOL_LABELS: Record<Placeable, string> = {
+  barrier: "Barrier",
+  smallBarrier: "Small",
+  security: "Security",
 };
 
 /** The tray's hint during the Planning Phase for the chosen tool, while no refusal is showing. */
 export function planningHint(tool: Placeable): string {
+  if (tool === "security") return "Tap the Floor to place Security. They calm everyone inside their ring.";
   return `Tap the Floor to place a ${TOOL_NAMES[tool]}. Tap anything placed to remove it.`;
 }
 

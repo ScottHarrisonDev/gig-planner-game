@@ -17,6 +17,7 @@ import {
   SEVERITY_CRITICAL_PERCENT,
   severityBlocksLit,
   severityPercent,
+  TOOL_LABELS,
   TOOL_NAMES,
 } from "./format";
 import { venueScale } from "./layout";
@@ -28,6 +29,8 @@ const TOOL_ICONS: Record<Placeable, string> = {
     '<svg width="30" height="18" viewBox="0 0 15 9"><path d="M0 0h15v2H0zM0 2h1v7H0zM14 2h1v7h-1zM4 2h1v5H4zM7 2h1v5H7zM10 2h1v5h-1zM1 6h13v1H1z"/></svg>',
   smallBarrier:
     '<svg width="10" height="18" viewBox="0 0 5 9"><path d="M0 0h5v2H0zM0 2h1v7H0zM4 2h1v7H4zM2 2h1v5H2zM1 6h3v1H1z"/></svg>',
+  security:
+    '<svg width="14" height="18" viewBox="0 0 7 9"><path d="M2 0h3v1H2zM1 1h5v1H1zM2 2h3v1H2zM1 3h5v3H1zM0 4h1v2H0zM6 4h1v2H6zM1 6h2v3H1zM4 6h2v3H4z"/></svg>',
 };
 
 export interface Page {
@@ -79,7 +82,7 @@ export function createPage(venue: VenueConfiguration): Page {
   const budgetBlocks = [...el.budgetBar.children];
   el.tools.innerHTML = TOOLS.map(
     (tool) =>
-      `<button type="button" role="radio" data-tool="${tool}">${TOOL_ICONS[tool]}<span>${TOOL_NAMES[tool]}<small>${formatMoney(venue.prices[tool])}</small></span></button>`,
+      `<button type="button" role="radio" data-tool="${tool}" aria-label="${TOOL_NAMES[tool]}, ${formatMoney(venue.prices[tool])}">${TOOL_ICONS[tool]}<span>${TOOL_LABELS[tool]}<small>${formatMoney(venue.prices[tool])}</small></span></button>`,
   ).join("");
   const toolButtons = [...el.tools.querySelectorAll<HTMLButtonElement>("button")];
   let chooseTool: (tool: Placeable) => void = () => {};

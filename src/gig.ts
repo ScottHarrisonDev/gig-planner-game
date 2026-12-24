@@ -127,6 +127,8 @@ export interface VenueConfiguration {
   readonly groupLean?: GroupLeanConfiguration;
   /** Prototype: how hard someone still walking pushes, in Attendees' worth of pushing: 1 if left out. */
   readonly walkingPush?: number;
+  /** What Security does to the Crowd near them (see `SecurityConfiguration`). Left out, Security changes nothing. */
+  readonly security?: SecurityConfiguration;
   /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
@@ -167,6 +169,21 @@ export interface Prices {
   readonly barrier: number;
   /** A Small Barrier, one cell. */
   readonly smallBarrier: number;
+  /** Security, stationed on one cell. */
+  readonly security: number;
+}
+
+/**
+ * Security stand on one Floor cell and calm the Crowd around them: every Attendee whose
+ * centre is within `radius` cells of the middle of that cell. Calmed Attendees push with
+ * only `pushShare` of their usual strength, and with `settleBlocked`, one who is blocked
+ * Settles at once instead of losing patience and pushing on. Security never block anyone's
+ * way and never absorb push.
+ */
+export interface SecurityConfiguration {
+  readonly radius: number;
+  readonly pushShare: number;
+  readonly settleBlocked: boolean;
 }
 
 /** Something the player can place during the Planning Phase, named as in `Prices`. */
@@ -330,12 +347,14 @@ export type PlanningResult = { readonly accepted: true } | { readonly accepted: 
 export type PlanningRefusal =
   /** The money left in the budget won't cover it. */
   | "over-budget"
-  /** One of the Barrier's cells already holds a Barrier, or is part of the Entrance. */
+  /** One of the cells already holds a Barrier or Security, or is part of the Entrance. */
   | "cell-occupied"
   /** One of the Barrier's cells is not on the Floor: it is outside the Venue, part of the Stage or beside it. */
   | "out-of-bounds"
   /** There is no Barrier on the cell to remove. */
   | "no-barrier"
+  /** There is no Security on the cell to remove. */
+  | "no-security"
   /** The doors have opened, so the Barriers are locked. */
   | "not-planning"
   /** The Barrier would cut some cell of the Entrance off from the front of the Floor. */
@@ -373,6 +392,8 @@ export interface GigSnapshot {
   readonly attendees: readonly AttendeeSnapshot[];
   /** Every Barrier placed, in row then column order. */
   readonly barriers: readonly BarrierSnapshot[];
+  /** The cell of every Security placed, in row then column order. */
+  readonly security: readonly Cell[];
   /** The money still to spend from the budget, in dollars. */
   readonly budgetRemaining: number;
   /**
@@ -415,6 +436,12 @@ export interface Gig {
   canPlaceBarrier(cell: Cell, size?: BarrierSize): PlanningResult;
   /** Removes the whole Barrier covering a cell during the Planning Phase, refunding its price. */
   removeBarrier(cell: Cell): PlanningResult;
+  /** Stations Security on a Floor cell during the Planning Phase. */
+  placeSecurity(cell: Cell): PlanningResult;
+  /** What `placeSecurity` would answer for a cell, without placing anything. */
+  canPlaceSecurity(cell: Cell): PlanningResult;
+  /** Removes the Security on a cell during the Planning Phase, refunding their price. */
+  removeSecurity(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
   openDoors(): void;
   /**
@@ -424,7 +451,7 @@ export interface Gig {
    */
   retry(): void;
   /**
-   * Like `retry`, but also clears every Barrier, restoring the full budget. Does
+   * Like `retry`, but also clears every Barrier and Security, restoring the full budget. Does
    * nothing before the Gig has ended.
    */
   reset(): void;
@@ -636,6 +663,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   const aboveFloor: CellRegion = { column: 0, row: 0, columns: venue.floor.columns, rows: floorTop };
   /** Every Barrier placed, keyed by the `cellKey` of its centre. */
   const barriers = new Map<string, PlacedBarrier>();
+  /** The cell of every Security placed, keyed by its `cellKey`. */
+  const security = new Map<string, Cell>();
   const attendees: Attendee[] = [];
   // Everything else belongs to one Set: `returnToPlanning` gives it its starting value,
   // both now and on a retry or reset, so nothing from one Set carries into the next.
@@ -710,6 +739,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * `cellIndex`, counted at the start of each step (see `cellCapacity`).
    */
   let stillInCell: number[] = [];
+  /**
+   * Whether Security calm each cell, indexed by `cellIndex`: whether its middle is within
+   * their radius. Worked out when the doors open; an Attendee counts as calmed by the cell
+   * they stand in.
+   */
+  let calmedCell!: boolean[];
   /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
   let crowd!: CrowdGrid;
 
@@ -735,6 +770,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     waysToSpots = new Map();
     crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
     stillInCell = [];
+    calmedCell = [];
   }
   returnToPlanning();
 
@@ -996,12 +1032,24 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         if (
           attendee.patienceLeft <= TIME_EPSILON ||
           (frontWithinReach(cellOf(attendee), attendee) && contentWithView(attendee)) ||
-          fullAhead(attendee, heading)
+          fullAhead(attendee, heading) ||
+          (venue.security?.settleBlocked && isCalmed(attendee))
         ) {
           attendee.settled = true;
         }
       }
     }
+  }
+
+  /** Whether Security calm an Attendee where they stand (see `SecurityConfiguration`). */
+  function isCalmed(attendee: Attendee): boolean {
+    const cell = cellOf(attendee);
+    return isFloorCell(cell) && calmedCell[cellIndex(cell)] === true;
+  }
+
+  /** How hard an Attendee pushes compared with usual: less where Security calm them. */
+  function pushShareOf(attendee: Attendee): number {
+    return venue.security && isCalmed(attendee) ? venue.security.pushShare : 1;
   }
 
   /** Counts the Attendees standing still in each cell (see `stillInCell`). */
@@ -1235,8 +1283,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     const pushers = attendees.map((attendee, index) => ({
       position: { x: attendee.x, y: attendee.y },
       ...(attendee.settled
-        ? lean[index]! > 0 ? { heading: TOWARDS_STAGE, strength: lean[index]! } : { heading: null }
-        : { heading: headingTowardsSpot(attendee, "look").heading, strength: venue.walkingPush ?? 1 }),
+        ? lean[index]! > 0 ? { heading: TOWARDS_STAGE, strength: lean[index]! * pushShareOf(attendee) } : { heading: null }
+        : { heading: headingTowardsSpot(attendee, "look").heading, strength: (venue.walkingPush ?? 1) * pushShareOf(attendee) }),
     }));
     const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles: pushAbsorbers });
     attendees.forEach((attendee, index) => {
@@ -1757,7 +1805,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   function spent(): number {
     let total = 0;
     for (const { size } of barriers.values()) total += venue.prices[barrierPlaceable(size)];
-    return total;
+    return total + security.size * venue.prices.security;
   }
 
   /** The money still to spend from the budget. */
@@ -1765,15 +1813,36 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     return venue.budget - spent();
   }
 
+  /** Whether a cell already holds a Barrier or Security, or is part of the Entrance. */
+  function isTaken(cell: Cell): boolean {
+    return (
+      barrierCovering(cell) !== undefined ||
+      security.has(cellKey(cell)) ||
+      entranceCells().some((entranceCell) => sameCell(cell, entranceCell))
+    );
+  }
+
+  /** Whether Security could be stationed on a cell, and if not, why not. */
+  function checkSecurityPlacement(cell: Cell): PlanningResult {
+    if (phase !== "Planning") return refused("not-planning");
+    if (!isFloorCell(cell)) return refused("out-of-bounds");
+    if (isTaken(cell)) return refused("cell-occupied");
+    if (venue.prices.security > budgetRemaining()) return refused("over-budget");
+    return { accepted: true };
+  }
+
+  /** Every Security's cell in row then column order. */
+  function securityCells(): Cell[] {
+    return [...security.values()].sort((a, b) => a.row - b.row || a.column - b.column);
+  }
+
   /** Whether a Barrier of a size could be placed centred on a cell, and if not, why not. */
   function checkPlacement(centre: Cell, size: BarrierSize = "large"): PlanningResult {
     if (phase !== "Planning") return refused("not-planning");
     const cells = barrierCellsAt(centre, size);
     if (!cells.every(isFloorCell)) return refused("out-of-bounds");
+    if (cells.some(isTaken)) return refused("cell-occupied");
     const entrance = entranceCells();
-    const taken = (cell: Cell) =>
-      barrierCovering(cell) !== undefined || entrance.some((entranceCell) => sameCell(cell, entranceCell));
-    if (cells.some(taken)) return refused("cell-occupied");
     if (venue.prices[barrierPlaceable(size)] > budgetRemaining()) return refused("over-budget");
     const flowFieldWithBarrier = flowFieldAround([...barriers.values(), { centre, size }]);
     if (!entrance.every((entranceCell) => flowFieldWithBarrier.reachesFront(entranceCell))) {
@@ -1799,9 +1868,34 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       return { accepted: true };
     },
 
+    placeSecurity(cell) {
+      const result = checkSecurityPlacement(cell);
+      if (result.accepted) security.set(cellKey(cell), { column: cell.column, row: cell.row });
+      return result;
+    },
+
+    canPlaceSecurity: checkSecurityPlacement,
+
+    removeSecurity(cell) {
+      if (phase !== "Planning") return refused("not-planning");
+      if (!security.delete(cellKey(cell))) return refused("no-security");
+      return { accepted: true };
+    },
+
     openDoors() {
       if (phase !== "Planning") return;
       phase = "Running";
+      calmedCell = [];
+      const radius = venue.security?.radius ?? 0;
+      for (const post of security.values()) {
+        const middle = cellCentre(post);
+        for (let row = 0; row < venue.floor.rows; row++) {
+          for (let column = 0; column < venue.floor.columns; column++) {
+            const cell = { column, row };
+            if (distanceBetween(cellCentre(cell), middle) <= radius + TIME_EPSILON) calmedCell[cellIndex(cell)] = true;
+          }
+        }
+      }
       const placed = placedBarriers();
       barrierRegions = placed.map(({ centre, size }) => barrierRegionAt(centre, size));
       pushAbsorbers = [venue.stage, ...barrierRegions];
@@ -1839,6 +1933,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     reset() {
       if (!hasEnded(phase)) return;
       barriers.clear();
+      security.clear();
       returnToPlanning();
     },
 
@@ -1873,6 +1968,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
         barriers: placedBarriers().map(({ centre, size }) => ({ cells: barrierCellsAt(centre, size), size })),
+        security: securityCells(),
         budgetRemaining: budgetRemaining(),
         density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, eagerness, edgePreference, spot, settled, enjoyment }) => ({

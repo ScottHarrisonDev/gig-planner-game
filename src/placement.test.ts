@@ -28,6 +28,21 @@ describe("placing Barriers by press, slide and release", () => {
     expect(gig.snapshot().barriers).toEqual([]);
   });
 
+  it("stations Security once that tool is chosen, and removes them whatever the tool", () => {
+    const { gig, input } = setup();
+    input.tool = "security";
+    input.press(cell(12, 6));
+    expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 6)], kind: "place", item: "security" });
+    input.release(cell(12, 6), false);
+    expect(gig.snapshot().security).toEqual([cell(12, 6)]);
+
+    input.tool = "barrier";
+    input.press(cell(12, 6));
+    expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 6)], kind: "remove", item: "security" });
+    input.release(cell(12, 6), false);
+    expect(gig.snapshot().security).toEqual([]);
+  });
+
   it("works the ghost out again when the tool changes under a resting pointer", () => {
     const { gig, input } = setup();
     input.move(cell(12, 15));

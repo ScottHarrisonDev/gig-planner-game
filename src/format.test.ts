@@ -46,6 +46,7 @@ describe("planningHint", () => {
   it("names the chosen tool", () => {
     expect(planningHint("barrier")).toBe("Tap the Floor to place a Barrier. Tap anything placed to remove it.");
     expect(planningHint("smallBarrier")).toBe("Tap the Floor to place a Small Barrier. Tap anything placed to remove it.");
+    expect(planningHint("security")).toBe("Tap the Floor to place Security. They calm everyone inside their ring.");
   });
 });
 
