@@ -1,4 +1,7 @@
-import { createGig, hasEnded } from "./gig";
+import "@fontsource/jersey-10/400.css";
+import "./style.css";
+import { createGig } from "./gig";
+import { createPage } from "./page";
 import { renderGig } from "./renderer";
 import { clubVenue } from "./venues";
 
@@ -7,31 +10,24 @@ import { clubVenue } from "./venues";
 const seed = Math.floor(Math.random() * 2 ** 32);
 const gig = createGig(clubVenue, seed);
 
-const container = document.getElementById("game");
-const openDoorsButton = document.getElementById("open-doors");
-const densityButton = document.getElementById("density-overlay");
-const retryButton = document.getElementById("retry");
-const resetButton = document.getElementById("reset");
-if (
-  !(container instanceof HTMLElement) ||
-  !(openDoorsButton instanceof HTMLButtonElement) ||
-  !(densityButton instanceof HTMLButtonElement) ||
-  !(retryButton instanceof HTMLButtonElement) ||
-  !(resetButton instanceof HTMLButtonElement)
-) {
-  throw new Error("index.html is missing the #game container or one of its buttons");
+const page = createPage(clubVenue);
+const view = renderGig(gig, clubVenue, page);
+
+function button(id: string): HTMLButtonElement {
+  const found = document.getElementById(id);
+  if (!(found instanceof HTMLButtonElement)) throw new Error(`index.html is missing the #${id} button`);
+  return found;
 }
 
-openDoorsButton.addEventListener("click", () => gig.openDoors());
-retryButton.addEventListener("click", () => gig.retry());
-resetButton.addEventListener("click", () => gig.reset());
+const densityButton = button("heat");
+const toggleDensity = (): void => {
+  densityButton.textContent = view.toggleDensityOverlay() ? "Hide density" : "Show density";
+};
 
-const view = renderGig(gig, clubVenue, container, (phase) => {
-  // Open Doors only while planning; Retry and Reset only on the result screen.
-  const ended = hasEnded(phase);
-  openDoorsButton.disabled = phase !== "Planning";
-  retryButton.hidden = !ended;
-  resetButton.hidden = !ended;
+button("open-doors").addEventListener("click", () => gig.openDoors());
+button("retry").addEventListener("click", () => gig.retry());
+button("reset").addEventListener("click", () => gig.reset());
+densityButton.addEventListener("click", toggleDensity);
+window.addEventListener("keydown", (event) => {
+  if (event.key === "d" || event.key === "D") toggleDensity();
 });
-
-densityButton.addEventListener("click", () => view.toggleDensityOverlay());

@@ -6,57 +6,39 @@ import {
   type Cell,
   type Gig,
   type GigSnapshot,
-  type Phase,
-  type PlanningRefusal,
-  type ScoreSnapshot,
   type VenueConfiguration,
 } from "./gig";
+import { REFUSAL_MESSAGES } from "./format";
+import type { Page } from "./page";
 
 /** Size of one grid cell on screen, in pixels. */
 const CELL_SIZE = 20;
-/** Height of the status bar under the Venue, in pixels: a status line and a message line. */
-const STATUS_HEIGHT = 56;
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
 const FIXED_TIMESTEP = 1 / 60;
 /** Cap on real time handled in one frame, so a stalled tab doesn't trigger a burst of steps. */
 const MAX_FRAME_TIME = 0.25;
-
-/** What the player is told when the Gig refuses a planning call. */
-const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
-  "no-barriers-left": "No Barriers left: remove one to place it elsewhere.",
-  "cell-occupied": "A Barrier can't overlap another Barrier or the Entrance.",
-  "out-of-bounds": "Barriers must fit on the Floor.",
-  "no-barrier": "There is no Barrier there to remove.",
-  "not-planning": "The doors are open: Barriers are locked.",
-  "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
-};
 
 /** The Density at which a cell's overlay is fully coloured. */
 const DENSITY_OVERLAY_FULL = 2;
 
 /** Controls for the drawing that the page around it can use. */
 export interface GigView {
-  /** Shows or hides the Density overlay on the Floor. */
-  toggleDensityOverlay(): void;
+  /** Shows or hides the Density overlay on the Floor, and says whether it is now showing. */
+  toggleDensityOverlay(): boolean;
 }
 
 /**
- * A thin p5.js layer: it draws the Gig's snapshot, turns clicks on the Floor into
- * planning calls, and steps the Gig with a fixed-timestep accumulator. It holds no
- * game rules. Pressing D also toggles the Density overlay. `onPhaseChange` is called
- * with the Gig's Phase once at the start and again whenever it changes, so the page
- * around the drawing can update its buttons.
+ * A thin p5.js layer: it draws the Gig's snapshot into the page's Venue box, turns
+ * clicks on the Floor into planning calls, and steps the Gig with a fixed-timestep
+ * accumulator. It holds no game rules. Every frame it hands the snapshot to the page,
+ * which shows the header, the tray and the results.
  */
-export function renderGig(
-  gig: Gig,
-  venue: VenueConfiguration,
-  container: HTMLElement,
-  onPhaseChange: (phase: Phase) => void,
-): GigView {
+export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigView {
   let showDensity = false;
   const view: GigView = {
     toggleDensityOverlay() {
       showDensity = !showDensity;
+      return showDensity;
     },
   };
 
@@ -64,18 +46,19 @@ export function renderGig(
     let accumulator = 0;
     /** The reason the last planning call was refused, shown until the next call is accepted. */
     let message = "";
-    /** The Phase last reported to `onPhaseChange`. */
-    let reportedPhase: Phase | null = null;
 
     p.setup = () => {
-      p.createCanvas(venue.floor.columns * CELL_SIZE, venue.floor.rows * CELL_SIZE + STATUS_HEIGHT);
+      const size = { width: venue.floor.columns * CELL_SIZE, height: venue.floor.rows * CELL_SIZE };
+      const canvas = p.createCanvas(size.width, size.height);
+      canvas.elt.setAttribute("role", "img");
+      canvas.elt.setAttribute(
+        "aria-label",
+        "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom",
+      );
+      page.fit(size);
     };
 
-    p.keyPressed = () => {
-      if (p.key === "d" || p.key === "D") view.toggleDensityOverlay();
-    };
-
-    /** The Venue cell under the mouse, or null when it is off the Venue, such as over the status bar. */
+    /** The Venue cell under the mouse, or null when it is off the Venue. */
     const hoveredCell = (): Cell | null => {
       const cell = { column: Math.floor(p.mouseX / CELL_SIZE), row: Math.floor(p.mouseY / CELL_SIZE) };
       const inVenue =
@@ -111,10 +94,6 @@ export function renderGig(
       }
 
       const snapshot = gig.snapshot();
-      if (snapshot.phase !== reportedPhase) {
-        reportedPhase = snapshot.phase;
-        onPhaseChange(snapshot.phase);
-      }
       if (snapshot.phase !== "Planning") message = "";
       p.background(17);
       drawFloor(p, venue, snapshot);
@@ -127,11 +106,9 @@ export function renderGig(
       if (showDensity) drawDensityOverlay(p, snapshot);
       drawAttendees(p, venue, snapshot);
       drawCrushes(p, venue, snapshot);
-      if (snapshot.phase === "Shutdown") drawShutdown(p, venue);
-      if (snapshot.score) drawScore(p, venue, snapshot.score);
-      drawStatus(p, venue, snapshot, message);
+      page.update(snapshot, message);
     };
-  }, container);
+  }, page.venue);
 
   return view;
 }
@@ -194,88 +171,6 @@ function severityShare(severity: number, venue: VenueConfiguration): number {
 /** A Severity as a percentage of the Venue's `maxSeverity`. */
 function formatSeverity(severity: number, venue: VenueConfiguration): string {
   return `${Math.floor(severityShare(severity, venue) * 100)}%`;
-}
-
-/** Darkens the Venue and says that the Gig was closed because its Crushes got too severe. */
-function drawShutdown(p: p5, venue: VenueConfiguration): void {
-  const width = venue.floor.columns * CELL_SIZE;
-  const height = venue.floor.rows * CELL_SIZE;
-  p.noStroke();
-  p.fill(10, 0, 0, 170);
-  p.rect(0, 0, width, height);
-  p.fill(255, 70, 50);
-  p.textAlign(p.CENTER, p.CENTER);
-  p.textSize(36);
-  p.text("SHUTDOWN", width / 2, height / 2 - 20);
-  p.fill(240);
-  p.textSize(14);
-  p.text("The Crushes reached maximum Severity,\nso the Gig was closed early.", width / 2, height / 2 + 24);
-}
-
-/** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
-const MAX_CRUSHES_LISTED = 5;
-
-/**
- * Darkens the Venue and shows a completed Gig's Score with its breakdown: the Crowd's
- * total Enjoyment, then the penalty for each Crush's final Severity, worst first.
- */
-function drawScore(p: p5, venue: VenueConfiguration, score: ScoreSnapshot): void {
-  const width = venue.floor.columns * CELL_SIZE;
-  const height = venue.floor.rows * CELL_SIZE;
-  const middle = width / 2;
-  const left = middle - 150;
-  const right = middle + 150;
-  p.noStroke();
-  p.fill(0, 10, 5, 190);
-  p.rect(0, 0, width, height);
-
-  let y = height / 2 - 140;
-  p.textAlign(p.CENTER, p.CENTER);
-  p.fill(110, 230, 140);
-  p.textSize(30);
-  p.text("GIG COMPLETE", middle, y);
-  y += 44;
-  p.fill(255);
-  p.textSize(22);
-  p.text(`Score ${formatPoints(score.total)}`, middle, y);
-
-  const line = (label: string, points: string, colour: readonly [number, number, number]) => {
-    y += 22;
-    p.fill(...colour);
-    p.textAlign(p.LEFT, p.CENTER);
-    p.text(label, left, y);
-    p.textAlign(p.RIGHT, p.CENTER);
-    p.text(points, right, y);
-  };
-  y += 18;
-  p.textSize(14);
-  line("Crowd Enjoyment", `+${formatPoints(score.enjoyment)}`, [230, 230, 230]);
-
-  const worstFirst = [...score.crushPenalties].sort((a, b) => b.penalty - a.penalty);
-  const listed = worstFirst.slice(0, MAX_CRUSHES_LISTED);
-  const rest = worstFirst.slice(MAX_CRUSHES_LISTED);
-  p.textSize(12);
-  if (worstFirst.length === 0) line("No Crushes", "-0", [160, 200, 170]);
-  for (const { crushId, severity, penalty } of listed) {
-    line(`Crush #${crushId + 1}: Severity ${formatSeverity(severity, venue)}`, `-${formatPoints(penalty)}`, [255, 140, 120]);
-  }
-  if (rest.length > 0) {
-    const restPenalty = rest.reduce((sum, { penalty }) => sum + penalty, 0);
-    line(`${rest.length} more Crush${rest.length === 1 ? "" : "es"}`, `-${formatPoints(restPenalty)}`, [255, 140, 120]);
-  }
-
-  y += 8;
-  p.stroke(120);
-  p.line(left, y, right, y);
-  p.noStroke();
-  p.textSize(14);
-  line("Severity penalty", `-${formatPoints(score.severityPenalty)}`, [255, 140, 120]);
-  line("Score", formatPoints(score.total), [255, 255, 255]);
-}
-
-/** Enjoyment and Score points, rounded to whole points. */
-function formatPoints(points: number): string {
-  return Math.round(points).toLocaleString("en-GB");
 }
 
 /** The Barrier covering a cell, if any. */
@@ -424,37 +319,4 @@ function danceOffset(id: number, time: number): { x: number; y: number } {
     x: Math.sin(time * tempo + phase) * DANCE_REACH,
     y: Math.abs(Math.sin(time * tempo * 2 + phase)) * -DANCE_REACH,
   };
-}
-
-function drawStatus(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot, message: string): void {
-  const top = venue.floor.rows * CELL_SIZE;
-  const statusLine = top + 18;
-  p.noStroke();
-  p.fill(230);
-  p.textSize(14);
-  p.textAlign(p.LEFT, p.CENTER);
-  p.text(`${snapshot.phase}`, 10, statusLine);
-
-  p.textAlign(p.CENTER, p.CENTER);
-  const middle =
-    snapshot.phase === "Planning"
-      ? `Barriers left: ${snapshot.barriersRemaining}`
-      : `Attendees ${snapshot.attendees.length}/${venue.capacity}  Enjoyment ${formatPoints(snapshot.enjoyment)}  Total Severity ${formatSeverity(snapshot.totalSeverity, venue)}`;
-  p.text(middle, p.width / 2, statusLine);
-
-  p.textAlign(p.RIGHT, p.CENTER);
-  p.text(`Set ${formatTime(snapshot.setRemaining)}`, p.width - 10, statusLine);
-
-  if (message) {
-    p.fill(255, 140, 120);
-    p.textSize(12);
-    p.textAlign(p.CENTER, p.CENTER);
-    p.text(message, p.width / 2, top + 40);
-  }
-}
-
-function formatTime(seconds: number): string {
-  const whole = Math.ceil(seconds);
-  const minutes = Math.floor(whole / 60);
-  return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
 }

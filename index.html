@@ -3,20 +3,46 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1d0f2b" />
     <title>Gig Planner</title>
-    <style>
-      body { margin: 0; background: #111; color: #eee; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
-      button { font-size: 16px; padding: 8px 16px; }
-    </style>
   </head>
   <body>
-    <div>
-      <button id="open-doors">Open Doors</button>
-      <button id="density-overlay">Density overlay (D)</button>
-      <button id="retry" hidden>Retry (keep Barriers)</button>
-      <button id="reset" hidden>Reset (clear Barriers)</button>
+    <div id="app">
+      <header>
+        <h1 id="title">Plan the Floor</h1>
+        <div id="time">Set 1:30</div>
+      </header>
+      <main id="room">
+        <div id="venue">
+          <div id="panel" role="status" hidden></div>
+        </div>
+      </main>
+      <section id="tray" aria-label="Controls">
+        <div id="planning" class="tray-part">
+          <div class="row">
+            <div class="big" id="barriers-left"></div>
+            <div class="slots" id="slots" aria-hidden="true"></div>
+          </div>
+          <p id="hint" role="status"></p>
+        </div>
+        <div id="running" class="tray-part" hidden>
+          <div class="row">
+            <div class="big" id="severity"></div>
+            <div>Shutdown at 100%</div>
+          </div>
+          <div class="pair stats">
+            <div class="stat"><b id="enjoyment"></b> Enjoyment</div>
+            <div class="stat"><b id="attendees"></b> Attendees in</div>
+          </div>
+        </div>
+        <button class="primary" id="open-doors" type="button">Open Doors</button>
+        <button id="heat" type="button" hidden>Show density</button>
+        <div class="pair" id="again" hidden>
+          <button class="primary half" id="retry" type="button">Retry<small>Keep Barriers</small></button>
+          <button class="half" id="reset" type="button">Reset<small>Clear Barriers</small></button>
+        </div>
+      </section>
     </div>
-    <main id="game"></main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
