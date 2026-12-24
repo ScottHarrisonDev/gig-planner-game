@@ -65,6 +65,134 @@ export const PALETTE = {
   refused: "#ff5a4a",
 } as const;
 
+/**
+ * Heat glow, by Density as a multiple of the Venue's `densityThreshold`. From 1 up (orange
+ * and hotter) the cell is in a Crush, so orange always means "this is costing you".
+ */
+export const HEAT_RAMP: readonly { readonly from: number; readonly colour: string }[] = [
+  { from: 0.3, colour: "#7a1f3d" },
+  { from: 0.6, colour: "#c22f2a" },
+  { from: 1.0, colour: "#ff6a1f" },
+  { from: 1.6, colour: "#ffc53d" },
+  { from: 2.4, colour: "#fff3b8" },
+];
+/** Strength of the heat glow over the Crowd, so people still show through it. */
+export const HEAT_ALPHA = 0.66;
+
+/** Art pixels a side of one step of the heat glow. */
+export const HEAT_BLOCK = 2;
+/** Half the heat blocks read this much low, which dithers the edge between two colours. */
+const HEAT_DITHER = 0.9;
+
+/**
+ * The heat glow's colour for a block, from its Density as a multiple of the Venue's
+ * `densityThreshold`, or null below the ramp. Blocks in a checkerboard read a little
+ * low, to dither the edges between steps; only downwards, so orange (from 1) never
+ * shows below the threshold.
+ */
+export function heatColour(ratio: number, blockX: number, blockY: number): string | null {
+  const dithered = (blockX + blockY) % 2 ? ratio : ratio * HEAT_DITHER;
+  let colour: string | null = null;
+  for (const step of HEAT_RAMP) if (dithered >= step.from) colour = step.colour;
+  return colour;
+}
+
+/**
+ * Density as a multiple of the Venue's `densityThreshold` at a heat block (in blocks
+ * of `HEAT_BLOCK` art pixels, rig strip included), blended between neighbouring cells
+ * so the glow has no hard cell edges. The middle blocks of a cell show at least that
+ * cell's own Density, so the glow turns orange as soon as any cell is over the threshold.
+ */
+export function heatRatio(
+  density: readonly (readonly number[])[],
+  blockX: number,
+  blockY: number,
+  venue: VenueConfiguration,
+): number {
+  const { columns, rows } = venue.floor;
+  const at = (r: number, c: number): number => density[r]?.[c] ?? 0;
+  const artX = blockX * HEAT_BLOCK + HEAT_BLOCK / 2;
+  const artY = blockY * HEAT_BLOCK + HEAT_BLOCK / 2 - RIG_HEIGHT;
+  // Positions in cells, measured from the middle of cell (0, 0).
+  const x = Math.max(0, Math.min(columns - 1.001, artX / CELL - 0.5));
+  const y = Math.max(venue.stage.rows, Math.min(rows - 1.001, artY / CELL - 0.5));
+  const c = Math.floor(x);
+  const r = Math.floor(y);
+  const top = at(r, c) * (1 - x + c) + at(r, c + 1) * (x - c);
+  const bottom = at(r + 1, c) * (1 - x + c) + at(r + 1, c + 1) * (x - c);
+  const blended = top * (1 - y + r) + bottom * (y - r);
+  const ownColumn = Math.floor(artX / CELL);
+  const ownRow = Math.floor(artY / CELL);
+  const middle = (offset: number): boolean => offset > CELL / 4 && offset < (CELL * 3) / 4;
+  const own = middle(artX - ownColumn * CELL) && middle(artY - ownRow * CELL) ? at(ownRow, ownColumn) : 0;
+  return Math.max(blended, own) / venue.densityThreshold;
+}
+
+/** Where a Crush's tag goes, in art pixels. */
+export interface CrushTag {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly text: string;
+  /** Where the stem joins the tag, and the Crush edge it points to. */
+  readonly stemX: number;
+  readonly stemFrom: number;
+  readonly stemTo: number;
+}
+
+/** Height of a tag, without its 1 pixel outline. */
+export const TAG_HEIGHT = 12;
+/** Room between a Crush and its tag, for the stem. */
+const TAG_STEM = 5;
+/** Smallest Severity, as a share of `maxSeverity` in whole percent, that gets a tag. */
+const TAG_FROM_PERCENT = 1;
+
+/**
+ * Places a tag for each Crush going on with at least 1% Severity, worst first so it
+ * gets the best place: below the Crush, moved down past tags already placed, and above
+ * it if there is no room below. Tags stay on the Venue and never overlap; a Crush whose
+ * tag fits nowhere keeps only its outline.
+ */
+export function placeCrushTags(snapshot: GigSnapshot, venue: VenueConfiguration): CrushTag[] {
+  const { width, height } = artSize(venue);
+  const tags: CrushTag[] = [];
+  const active = snapshot.crushes.filter(({ cells }) => cells.length > 0).sort((a, b) => b.severity - a.severity);
+  // With its outline a tag covers 1 pixel more on every side; keep 1 pixel between tags too.
+  const overlaps = (x: number, y: number, w: number): boolean =>
+    tags.some((tag) => x < tag.x + tag.width + 3 && tag.x < x + w + 3 && y < tag.y + TAG_HEIGHT + 3 && tag.y < y + TAG_HEIGHT + 3);
+  for (const { cells, severity } of active) {
+    const percent = Math.floor(Math.min(1, severity / venue.maxSeverity) * 100);
+    if (percent < TAG_FROM_PERCENT) continue;
+    const text = `${percent}%`;
+    const w = textWidth(text) + 18;
+    const middle = (cells.reduce((sum, cell) => sum + cell.column, 0) / cells.length + 0.5) * CELL;
+    const x = Math.round(Math.max(2, Math.min(width - w - 2, middle - w / 2)));
+    const crushTop = RIG_HEIGHT + Math.min(...cells.map((cell) => cell.row)) * CELL;
+    const crushBottom = RIG_HEIGHT + (Math.max(...cells.map((cell) => cell.row)) + 1) * CELL;
+    let y: number | null = null;
+    for (let below = crushBottom + TAG_STEM; below + TAG_HEIGHT + 1 <= height; below++) {
+      if (!overlaps(x, below, w)) {
+        y = below;
+        break;
+      }
+    }
+    let stemFrom = crushBottom;
+    if (y === null) {
+      for (let above = crushTop - TAG_STEM - TAG_HEIGHT; above >= 1; above--) {
+        if (!overlaps(x, above, w)) {
+          y = above;
+          break;
+        }
+      }
+      stemFrom = crushTop;
+    }
+    if (y === null) continue;
+    const stemX = Math.round(Math.max(x + 3, Math.min(x + w - 4, middle)));
+    tags.push({ x, y, width: w, text, stemX, stemFrom, stemTo: y < stemFrom ? y + TAG_HEIGHT : y });
+  }
+  return tags;
+}
+
 // ---------------------------------------------------------------- sprites
 
 /** Rows of characters; each character is a key in the sprite's colours, and "." is clear. */
@@ -112,6 +240,7 @@ export const ATTENDEE_HEIGHT = 6;
 export const DRUMMER: Sprite = ["..CC......CC..", ".CCCC....CCCC.", "..CC.HHHH.CC..", ".....SSSS.....", ".WWW.TTTT.WWW.", ".WWWTTTTTTWWW.", "...WWWWWWWW...", "...WMMMMMMW...", "...WMMMMMMW...", "....WWWWWW...."];
 export const GUITARIST: Sprite = ["...HHHH...", "..HHHHHH..", "...SSSS...", "..TTTTTT..", ".STTTTTTS.", ".STGGTTSS.", ".GGGGNNNN.", "..GGPP....", "...PPPP...", "...P..P..."];
 export const SINGER: Sprite = ["...HHHH.....", "..HHHHHH.M..", "...SSSS.MM..", "..TTTTTTS...", ".STTTTTT....", ".S.TTTT.....", "...PPPP.....", "...P..P....."];
+export const WARNING: Sprite = ["....R....", "...RRR...", "...RWR...", "..RRWRR..", "..RRWRR..", ".RRRRRRR.", ".RRRWRRR.", "RRRRRRRRR"];
 export const AMP: Sprite = ["KKKKKKKKKK", "KGGKGGKKRK", "KKKKKKKKKK", "KGGGGGGGGK", "KGWGGGGWGK", "KGGGGGGGGK", "KGGGGGGGGK", "KKKKKKKKKK"];
 /** 5 x 7 lettering for the few words and numbers drawn on the Venue itself. */
 const GLYPHS: Readonly<Record<string, Sprite>> = {
@@ -148,6 +277,8 @@ export interface PixelClubOptions {
   readonly time: number;
   /** Stops all movement that is only decoration (prefers-reduced-motion). */
   readonly still: boolean;
+  /** Shows the heat glow over the Crowd once the doors are open. */
+  readonly showHeat: boolean;
   /** What letting go would do during the Planning Phase, drawn on top of everything. */
   readonly ghost: Ghost | null;
 }
@@ -228,6 +359,11 @@ export function createPixelClub(venue: VenueConfiguration) {
     look.forEach((pose, i) => drawSprite(atlas.ctx, pose, colours, v * ATTENDEE_WIDTH, i * ATTENDEE_HEIGHT));
   }
 
+  const heat = layer(width / HEAT_BLOCK, height / HEAT_BLOCK);
+  /** Density eased over time, so the glow swells and fades rather than flickering. */
+  const eased = Array.from({ length: rows }, () => new Array<number>(columns).fill(0));
+  let lastTime = 0;
+
   const drawAct = (ctx: Ctx, time: number, playing: boolean): void => {
     const bob = (offset: number): number => (playing && Math.floor(time * 4 + offset) % 2 ? 1 : 0);
     const middle = stage.x + stage.w / 2;
@@ -250,6 +386,51 @@ export function createPixelClub(venue: VenueConfiguration) {
     for (let i = 2; i < w - 1; i += 3) rect(ctx, PALETTE.barrierBar, x + i, y + 2, 1, 4);
     rect(ctx, PALETTE.barrierRail, x, y + 2, 1, 6);
     rect(ctx, PALETTE.barrierRail, x + w - 1, y + 2, 1, 6);
+  };
+
+  /** Steps the blended Density into the heat ramp, in blocks, then lays it over the Venue. */
+  const drawHeat = (ctx: Ctx): void => {
+    const blocksWide = width / HEAT_BLOCK;
+    const blocksHigh = height / HEAT_BLOCK;
+    heat.ctx.clearRect(0, 0, blocksWide, blocksHigh);
+    for (let by = stage.bottom / HEAT_BLOCK; by < blocksHigh; by++) {
+      for (let bx = 0; bx < blocksWide; bx++) {
+        const colour = heatColour(heatRatio(eased, bx, by, venue), bx, by);
+        if (colour) rect(heat.ctx, colour, bx, by, 1, 1);
+      }
+    }
+    ctx.globalAlpha = HEAT_ALPHA;
+    ctx.drawImage(heat.canvas, 0, 0, width, height);
+    ctx.globalAlpha = 1;
+  };
+
+  /**
+   * A line round the outside of each Crush going on, switching between cream and yellow
+   * 3 times a second (steady when `still`), and a tag with its share of the way to a Shutdown.
+   */
+  const drawCrushes = (ctx: Ctx, snapshot: GigSnapshot, time: number, still: boolean): void => {
+    const line = !still && Math.floor(time * 3) % 2 ? PALETTE.yellow : PALETTE.alert;
+    for (const { cells } of snapshot.crushes) {
+      const inside = new Set(cells.map(({ column, row }) => row * columns + column));
+      const has = (row: number, column: number): boolean => column >= 0 && column < columns && inside.has(row * columns + column);
+      for (const { column, row } of cells) {
+        const x = column * CELL;
+        const y = RIG_HEIGHT + row * CELL;
+        if (!has(row - 1, column)) rect(ctx, line, x, y, CELL, 1);
+        if (!has(row + 1, column)) rect(ctx, line, x, y + CELL - 1, CELL, 1);
+        if (!has(row, column - 1)) rect(ctx, line, x, y, 1, CELL);
+        if (!has(row, column + 1)) rect(ctx, line, x + CELL - 1, y, 1, CELL);
+      }
+    }
+    for (const { x, y, width: w, text, stemX, stemFrom, stemTo } of placeCrushTags(snapshot, venue)) {
+      rect(ctx, PALETTE.alert, stemX - 1, Math.min(stemFrom, stemTo), 2, Math.abs(stemTo - stemFrom));
+      rect(ctx, PALETTE.outline, x - 1, y, w + 2, TAG_HEIGHT);
+      rect(ctx, PALETTE.outline, x, y - 1, w, TAG_HEIGHT + 2);
+      rect(ctx, PALETTE.alert, x, y + 1, w, TAG_HEIGHT - 2);
+      rect(ctx, PALETTE.alert, x + 1, y, w - 2, TAG_HEIGHT);
+      drawSprite(ctx, WARNING, { R: PALETTE.danger, W: PALETTE.alert }, x + 3, y + 2);
+      drawText(ctx, text, x + 15, y + 3, PALETTE.floorDark);
+    }
   };
 
   const drawGhost = (ctx: Ctx, ghost: Ghost): void => {
@@ -281,7 +462,7 @@ export function createPixelClub(venue: VenueConfiguration) {
       }
   };
 
-  return function draw(ctx: Ctx, snapshot: GigSnapshot, { time, still, ghost }: PixelClubOptions): void {
+  return function draw(ctx: Ctx, snapshot: GigSnapshot, { time, still, showHeat, ghost }: PixelClubOptions): void {
     const playing = snapshot.phase === "Running" && !still;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(litVenue, 0, 0);
@@ -313,6 +494,18 @@ export function createPixelClub(venue: VenueConfiguration) {
     }
     items.sort((a, b) => a.y - b.y);
     for (const item of items) item.draw();
+
+    // Ease each cell towards its Density over about a quarter of a second.
+    const ease = snapshot.phase === "Planning" ? 1 : Math.min(1, Math.max(0, time - lastTime) * 4);
+    lastTime = time;
+    snapshot.density.forEach((cells, row) =>
+      cells.forEach((density, column) => {
+        const line = eased[row];
+        if (line) line[column] = (line[column] ?? 0) + (density - (line[column] ?? 0)) * ease;
+      }),
+    );
+    if (showHeat && snapshot.phase !== "Planning") drawHeat(ctx);
+    if (snapshot.phase !== "Planning") drawCrushes(ctx, snapshot, time, still || snapshot.phase !== "Running");
     if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
   };
 }

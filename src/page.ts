@@ -9,6 +9,9 @@ import {
   formatSetTime,
   PHASE_TITLES,
   PLANNING_HINT,
+  SEVERITY_BLOCKS,
+  SEVERITY_CRITICAL_PERCENT,
+  severityBlocksLit,
   severityPercent,
 } from "./format";
 import { venueScale } from "./layout";
@@ -53,6 +56,7 @@ export function createPage(venue: VenueConfiguration): Page {
     slots: element("slots", HTMLElement),
     hint: element("hint", HTMLElement),
     severity: element("severity", HTMLElement),
+    bar: element("bar", HTMLElement),
     enjoyment: element("enjoyment", HTMLElement),
     attendees: element("attendees", HTMLElement),
     openDoors: element("open-doors", HTMLButtonElement),
@@ -63,6 +67,8 @@ export function createPage(venue: VenueConfiguration): Page {
   if (!header) throw new Error("index.html is missing its header");
   el.slots.innerHTML = BARRIER_ICON.repeat(venue.barrierAllowance);
   const slots = [...el.slots.children];
+  el.bar.innerHTML = "<i></i>".repeat(SEVERITY_BLOCKS);
+  const blocks = [...el.bar.children];
 
   /** The Phase the result card was last drawn for, so it is built once per Gig end. */
   let panelPhase: Phase | null = null;
@@ -104,7 +110,11 @@ export function createPage(venue: VenueConfiguration): Page {
     setText(el.hint, refusal || PLANNING_HINT);
     el.hint.classList.toggle("error", refusal !== "");
 
-    setText(el.severity, `Severity ${severityPercent(snapshot.totalSeverity, venue.maxSeverity)}%`);
+    const percent = severityPercent(snapshot.totalSeverity, venue.maxSeverity);
+    setText(el.severity, `Severity ${percent}%`);
+    const lit = severityBlocksLit(snapshot.totalSeverity, venue.maxSeverity);
+    blocks.forEach((block, i) => block.classList.toggle("on", i < lit));
+    el.bar.classList.toggle("critical", percent >= SEVERITY_CRITICAL_PERCENT);
     setText(el.enjoyment, formatPoints(snapshot.enjoyment));
     setText(el.attendees, `${snapshot.attendees.length}/${venue.capacity}`);
 

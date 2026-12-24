@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barriersLeftLabel, formatClock, formatPoints, formatSetTime, severityPercent } from "./format";
+import { barriersLeftLabel, formatClock, formatPoints, formatSetTime, severityBlocksLit, severityPercent } from "./format";
 
 describe("formatClock", () => {
   it("rounds up to whole seconds", () => {
@@ -37,5 +37,15 @@ describe("barriersLeftLabel", () => {
     expect(barriersLeftLabel(1)).toBe("1 Barrier left");
     expect(barriersLeftLabel(4)).toBe("4 Barriers left");
     expect(barriersLeftLabel(0)).toBe("0 Barriers left");
+  });
+});
+
+describe("severityBlocksLit", () => {
+  it("lights one block per 5%, at least one once there is any Severity, and all 20 at a Shutdown", () => {
+    expect(severityBlocksLit(0, 30)).toBe(0);
+    expect(severityBlocksLit(0.01, 30)).toBe(1);
+    expect(severityBlocksLit(15.3, 30)).toBe(10);
+    expect(severityBlocksLit(30, 30)).toBe(20);
+    expect(severityBlocksLit(60, 30)).toBe(20);
   });
 });

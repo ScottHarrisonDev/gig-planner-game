@@ -184,6 +184,28 @@ button.half {
   line-height: 0.85;
 }
 
+.bar {
+  display: grid;
+  grid-template-columns: repeat(20, 1fr);
+  gap: 3px;
+  padding: 4px;
+  margin: 6px 0 10px;
+  background: var(--ground);
+}
+
+.bar i {
+  height: 12px;
+  background: #4a2f6b;
+}
+
+.bar i.on {
+  background: var(--orange);
+}
+
+.bar.critical i.on {
+  background: var(--cream);
+}
+
 .pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -279,6 +301,10 @@ button.half {
 
   .stat b {
     font-size: 24px;
+  }
+
+  .bar {
+    margin: 2px 0 4px;
   }
 
   .card {

@@ -52,3 +52,14 @@ export function severityPercent(severity: number, maxSeverity: number): number {
 export function barriersLeftLabel(remaining: number): string {
   return `${remaining} Barrier${remaining === 1 ? "" : "s"} left`;
 }
+
+/** Blocks in the tray's Severity bar, each 5% of the way to a Shutdown. */
+export const SEVERITY_BLOCKS = 20;
+/** From this share of the way to a Shutdown, in percent, the lit blocks turn cream. */
+export const SEVERITY_CRITICAL_PERCENT = 75;
+
+/** How many of the Severity bar's blocks are lit: one per 5%, and at least one once there is any Severity. */
+export function severityBlocksLit(totalSeverity: number, maxSeverity: number): number {
+  if (totalSeverity <= 0) return 0;
+  return Math.max(1, Math.floor((severityPercent(totalSeverity, maxSeverity) / 100) * SEVERITY_BLOCKS));
+}

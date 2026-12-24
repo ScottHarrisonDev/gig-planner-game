@@ -19,15 +19,15 @@ function button(id: string): HTMLButtonElement {
   return found;
 }
 
-const densityButton = button("heat");
-const toggleDensity = (): void => {
-  densityButton.textContent = view.toggleDensityOverlay() ? "Hide density" : "Show density";
+const heatButton = button("heat");
+const toggleHeat = (): void => {
+  heatButton.textContent = view.toggleHeat() ? "Hide heat" : "Show heat";
 };
 
 button("open-doors").addEventListener("click", () => gig.openDoors());
 button("retry").addEventListener("click", () => gig.retry());
 button("reset").addEventListener("click", () => gig.reset());
-densityButton.addEventListener("click", toggleDensity);
+heatButton.addEventListener("click", toggleHeat);
 window.addEventListener("keydown", (event) => {
-  if (event.key === "d" || event.key === "D") toggleDensity();
+  if (event.key === "d" || event.key === "D") toggleHeat();
 });

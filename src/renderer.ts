@@ -1,28 +1,18 @@
 import p5 from "p5";
-import {
-  type Cell,
-  type Gig,
-  type GigSnapshot,
-  type VenueConfiguration,
-} from "./gig";
+import type { Cell, Gig, VenueConfiguration } from "./gig";
 import type { Page } from "./page";
 import { createPlacementInput } from "./placement";
-import { artSize, CELL, cellAtPoint, createPixelClub, RIG_HEIGHT } from "./pixel-club-art";
+import { artSize, cellAtPoint, createPixelClub } from "./pixel-club-art";
 
-/** Size of one grid cell on the canvas, in art pixels. */
-const CELL_SIZE = CELL;
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
 const FIXED_TIMESTEP = 1 / 60;
 /** Cap on real time handled in one frame, so a stalled tab doesn't trigger a burst of steps. */
 const MAX_FRAME_TIME = 0.25;
 
-/** The Density at which a cell's overlay is fully coloured. */
-const DENSITY_OVERLAY_FULL = 2;
-
 /** Controls for the drawing that the page around it can use. */
 export interface GigView {
-  /** Shows or hides the Density overlay on the Floor, and says whether it is now showing. */
-  toggleDensityOverlay(): boolean;
+  /** Hides or shows the heat glow, and says whether it is now showing. */
+  toggleHeat(): boolean;
 }
 
 /**
@@ -33,11 +23,11 @@ export interface GigView {
  * header, the tray and the results.
  */
 export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigView {
-  let showDensity = false;
+  let showHeat = true;
   const view: GigView = {
-    toggleDensityOverlay() {
-      showDensity = !showDensity;
-      return showDensity;
+    toggleHeat() {
+      showHeat = !showHeat;
+      return showHeat;
     },
   };
 
@@ -91,76 +81,12 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, {
         time: p.millis() / 1000,
         still: false,
+        showHeat,
         ghost: input.ghostFor(snapshot),
       });
-      p.push();
-      p.translate(0, RIG_HEIGHT);
-      if (showDensity) drawDensityOverlay(p, snapshot);
-      drawCrushes(p, venue, snapshot);
-      p.pop();
       page.update(snapshot, input.refusal);
     };
   }, page.venue);
 
   return view;
-}
-
-/** Draws a heatmap over the Floor: the denser a cell, the more strongly it glows red. */
-function drawDensityOverlay(p: p5, snapshot: GigSnapshot): void {
-  p.noStroke();
-  snapshot.density.forEach((cells, row) => {
-    cells.forEach((density, column) => {
-      if (density <= 0) return;
-      const strength = Math.min(1, density / DENSITY_OVERLAY_FULL);
-      p.fill(255, 40, 40, 30 + strength * 170);
-      p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
-    });
-  });
-}
-
-/**
- * Highlights each Crush going on with a pulsing outline around its cells, and labels it
- * with its Severity as a share of the Venue's `maxSeverity`: how much of the way to a
- * Shutdown it has brought the Gig on its own, with a bar that fills as it grows.
- * A Crush that has died down for the moment has no cells, so it is not drawn.
- */
-function drawCrushes(p: p5, venue: VenueConfiguration, snapshot: GigSnapshot): void {
-  const pulse = 0.5 + 0.5 * Math.sin(p.millis() / 120);
-  for (const { cells, severity } of snapshot.crushes) {
-    if (cells.length === 0) continue;
-    const share = severityShare(severity, venue);
-
-    p.stroke(255, 60 + 120 * (1 - share), 40, 160 + 95 * pulse);
-    p.strokeWeight(1);
-    p.fill(255, 30, 30, 40 + 50 * pulse);
-    for (const { column, row } of cells) p.rect(column * CELL_SIZE, row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
-
-    // The label sits centred over the Crush, just above its top row.
-    const middle = (cells.reduce((sum, cell) => sum + cell.column, 0) / cells.length + 0.5) * CELL_SIZE;
-    const top = Math.min(...cells.map((cell) => cell.row)) * CELL_SIZE;
-    const barWidth = 2 * CELL_SIZE;
-    const barTop = Math.max(5, top - 3);
-    p.noStroke();
-    p.fill(20, 20, 20, 220);
-    p.rect(middle - barWidth / 2 - 1, barTop - 5, barWidth + 2, 7);
-    p.fill(255, 70, 50);
-    p.rect(middle - barWidth / 2, barTop + 1, barWidth * share, 1);
-    p.fill(255);
-    p.textSize(6);
-    p.textAlign(p.CENTER, p.CENTER);
-    p.text(formatSeverity(severity, venue), middle, barTop - 2);
-  }
-}
-
-/**
- * A Severity as a share of the Venue's `maxSeverity`, from 0 to 1. For the total Severity
- * of all Crushes, it is how far the Gig has gone towards a Shutdown.
- */
-function severityShare(severity: number, venue: VenueConfiguration): number {
-  return Math.min(1, severity / venue.maxSeverity);
-}
-
-/** A Severity as a percentage of the Venue's `maxSeverity`. */
-function formatSeverity(severity: number, venue: VenueConfiguration): string {
-  return `${Math.floor(severityShare(severity, venue) * 100)}%`;
 }
