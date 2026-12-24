@@ -98,7 +98,8 @@ export interface VenueConfiguration {
    * How many cells straight ahead, up their own column towards the Stage, a blocked
    * Attendee looks for a front: the Stage, a Barrier, or anywhere else that isn't Floor
    * (the top wall, or the area beside the Stage). If one is that close they Settle at once
-   * instead of losing patience. 0 means nobody Settles against a front.
+   * instead of losing patience, as long as they are content with the view from there (see
+   * `EagernessConfiguration.frontContentment`). 0 means nobody Settles against a front.
    */
   readonly frontReachRows: number;
   /**
@@ -116,6 +117,32 @@ export interface VenueConfiguration {
   readonly enjoyment: EnjoymentCurve;
   /** How much Score each unit of a Crush's final Severity costs. */
   readonly penaltyPerSeverity: number;
+  /**
+   * How Settled Attendees drift forward into open space nearer the Stage over the Set.
+   * Left out, or with an `interval` of 0, nobody drifts: Settled Attendees stay where they
+   * Settled.
+   */
+  readonly drift?: DriftConfiguration;
+}
+
+/**
+ * Every `interval` seconds, a Settled Attendee who isn't already drifting looks at the open
+ * Floor cells one row nearer the Stage: straight ahead and the two diagonals. A cell counts
+ * as open if it is less packed than `roomBelow` (counting 1 for each Attendee in it and a
+ * quarter for each in a cell around it, leaving the Attendee themselves out). If any is
+ * open they shuffle into the most appealing, as they would weigh it as a Spot, at
+ * `speedFraction` of their walking speed, staying Settled. They never push, walk into a
+ * Barrier, onto the Stage or beside it, and an Attendee with an Edge Preference only drifts
+ * into the cells they could choose as a Spot. A drift that stops making way is dropped
+ * until their next look.
+ */
+export interface DriftConfiguration {
+  /** Seconds between an Attendee's looks for open space ahead: 0 turns drifting off. */
+  readonly interval: number;
+  /** How fast a drifting Attendee moves, as a fraction of their walking speed. */
+  readonly speedFraction: number;
+  /** How packed a cell may be, and still count as open space to drift into. */
+  readonly roomBelow: number;
 }
 
 /**
@@ -137,6 +164,14 @@ export interface EagernessConfiguration {
    * Spot counts as this many cells further from the Stage.
    */
   readonly crowdAversion: EagernessRange;
+  /**
+   * How good the view must be for a blocked Attendee to be content to Settle against a
+   * front within `frontReachRows`: the Enjoyment rate where they stand (not counting any
+   * Crush), as a share of the Enjoyment curve's `fullRate`. Anywhere in the Front Zone
+   * earns the full rate, so a front there always holds everyone. Left out, it is 0 for
+   * everyone: content at any front, however far back.
+   */
+  readonly frontContentment?: EagernessRange;
 }
 
 /** A value for the least eager Attendee and one for the most eager. */
@@ -349,6 +384,12 @@ const STAGE_DISTANCE_WEIGHT = 1;
  */
 const NEARNESS_WEIGHT = 0.1;
 
+/** The contentment at a front when a Venue gives none: everyone is content at any front. */
+const NO_CONTENTMENT_NEEDED: EagernessRange = { least: 0, most: 0 };
+
+/** How far below an Attendee's contentment an Enjoyment rate may fall and still do, to absorb rounding. */
+const CONTENTMENT_TOLERANCE = 1e-9;
+
 /** Mixed into the seed for the generator that gives out Edge Preferences, so its sequence differs from the main one. */
 const EDGE_PREFERENCE_SEED_MIX = 0x9e3779b9;
 
@@ -439,6 +480,8 @@ interface Attendee {
   patienceLeft: number;
   /** How much a packed Spot puts the Attendee off (see `EagernessConfiguration.crowdAversion`). */
   readonly crowdAversion: number;
+  /** The share of the full Enjoyment rate they need to be content against a front (see `EagernessConfiguration.frontContentment`). */
+  readonly frontContentment: number;
   /** Whether the Attendee wants a Spot beside a side wall, within the Front Zone (see `edgeSpotCells`). */
   readonly edgePreference: boolean;
   /** The Spot the Attendee is heading for, or Settled in; null until they first choose one. */
@@ -449,6 +492,8 @@ interface Attendee {
   enjoyment: number;
   /** The side chosen round the Barrier straight ahead, kept until the Attendee is past it. */
   detour: Detour | null;
+  /** The cell a Settled Attendee is drifting forward into (see `DriftConfiguration`); null when not drifting. */
+  drift: Cell | null;
   /**
    * Whether the Attendee, still walking, was blocked on their last step (boxed in, or
    * getting too little way): to anyone behind them they are not moving, as much as if they
@@ -541,6 +586,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * have somewhere to head for.
    */
   let edgeSpotCells!: Cell[];
+  /**
+   * Whether each cell, indexed by `cellIndex`, is one of `spotCells`, and one of
+   * `edgeSpotCells`: the cells an Attendee without an Edge Preference, and one with, may
+   * drift into.
+   */
+  let isSpotCell!: boolean[];
+  let isEdgeSpotCell!: boolean[];
   let waysToSpots!: Map<string, FlowField>;
   /**
    * How much each cell's distance from the Stage counts against it as a Spot (see
@@ -573,6 +625,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     waysRound = new Map();
     spotCells = [];
     edgeSpotCells = [];
+    isSpotCell = [];
+    isEdgeSpotCell = [];
     waysToSpots = new Map();
     crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
   }
@@ -597,7 +651,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (!arrival) return;
       const eagerness = drawEagerness();
       const edgePreference = edgePreferenceRandom.next() < venue.edgePreferenceShare;
-      const { speed, patience, crowdAversion } = venue.eagerness;
+      const { speed, patience, crowdAversion, frontContentment = NO_CONTENTMENT_NEEDED } = venue.eagerness;
       attendees.push({
         id: attendees.length,
         ...arrival,
@@ -606,12 +660,14 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         speed: venue.attendeeSpeed * byEagerness(speed, eagerness),
         patienceLeft: byEagerness(patience, eagerness),
         crowdAversion: byEagerness(crowdAversion, eagerness),
+        frontContentment: byEagerness(frontContentment, eagerness),
         edgePreference,
         spot: null,
         nextSpotChoice: 0,
         settled: false,
         enjoyment: 0,
         detour: null,
+        drift: null,
         blocked: false,
         steppedRound: null,
       });
@@ -683,9 +739,87 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
+   * Moves Settled Attendees forward into open space nearer the Stage (see
+   * `DriftConfiguration`). Each looks for some every `interval` seconds, at their own point
+   * in the interval so that the Crowd doesn't move in step. Drifting changes nothing else
+   * about them: they stay Settled, and so never push.
+   */
+  function driftForward(dt: number): void {
+    const { drift } = venue;
+    if (!drift || drift.interval <= 0 || dt <= 0) return;
+    let packing: number[] | undefined;
+    for (const attendee of attendees) {
+      if (!attendee.settled) continue;
+      if (!attendee.drift) {
+        if (!dueToLookAhead(attendee, drift.interval, dt)) continue;
+        packing ??= measurePacking();
+        attendee.drift = openCellAhead(attendee, packing, drift.roomBelow) ?? null;
+        if (!attendee.drift) continue;
+      }
+      shuffleForward(attendee, attendee.drift, drift.speedFraction * attendee.speed * dt);
+    }
+  }
+
+  /**
+   * Whether an Attendee's next look for open space ahead falls in the step just taken.
+   * Each Attendee looks every `interval` seconds, offset by their own fixed fraction of it.
+   */
+  function dueToLookAhead(attendee: Attendee, interval: number, dt: number): boolean {
+    const offset = (attendee.id * GOLDEN_RATIO_FRACTION) % 1;
+    const looksBy = (time: number) => Math.floor(time / interval + offset + TIME_EPSILON);
+    return looksBy(setElapsed) > looksBy(setElapsed - dt);
+  }
+
+  /**
+   * The most appealing open cell one row nearer the Stage than an Attendee, straight ahead
+   * or diagonally, that they could choose as a Spot and is less packed than `roomBelow`.
+   * A diagonal cell counts only if the cell beside the Attendee on that side is open Floor,
+   * so they never squeeze between the corners of two things in their way.
+   */
+  function openCellAhead(attendee: Attendee, packing: readonly number[], roomBelow: number): Cell | undefined {
+    const here = cellOf(attendee);
+    const allowed = attendee.edgePreference ? isEdgeSpotCell : isSpotCell;
+    const open: Cell[] = [];
+    for (const sideways of [-1, 0, 1]) {
+      const cell = { column: here.column + sideways, row: here.row - 1 };
+      if (!isOpenFloor(cell) || !allowed[cellIndex(cell)]) continue;
+      if (sideways !== 0 && !isOpenFloor({ column: cell.column, row: here.row })) continue;
+      if (packingAt(packing, cell) - packingShare(here, cell) >= roomBelow) continue;
+      open.push(cell);
+    }
+    return open.length > 0 ? mostAppealingSpot(open, spotCosts(attendee, packing)) : undefined;
+  }
+
+  /**
+   * Moves a drifting Attendee up to `stride` towards the middle of the cell they are drifting
+   * into, without coming into contact with anyone, so that drifting never squashes anyone.
+   * The drift ends once they reach the middle, or when they make less than a fraction of
+   * the way they could; if they have got into the cell by then, it becomes their Spot.
+   */
+  function shuffleForward(attendee: Attendee, into: Cell, stride: number): void {
+    const target = cellCentre(into);
+    const distance = distanceBetween(attendee, target);
+    let ended = distance <= SPOT_REACHED_TOLERANCE;
+    if (!ended) {
+      const heading = { x: (target.x - attendee.x) / distance, y: (target.y - attendee.y) / distance };
+      const travel = Math.min(stride, distance, roomToWalk(attendee, heading, stride, diameter));
+      attendee.x += heading.x * travel;
+      attendee.y += heading.y * travel;
+      keepOnFloor(attendee);
+      const remaining = distanceBetween(attendee, target);
+      const madeWay = distance - remaining;
+      ended = remaining <= SPOT_REACHED_TOLERANCE || madeWay < BLOCKED_PROGRESS * Math.min(stride, distance);
+    }
+    if (!ended) return;
+    if (sameCell(cellOf(attendee), into)) attendee.spot = into;
+    attendee.drift = null;
+  }
+
+  /**
    * Settles each Attendee who walked and has reached their Spot. One who is blocked
    * instead loses patience, and Settles when it runs out, or at once if a front is within
-   * reach straight ahead of them (see `frontWithinReach`). They are blocked if someone who
+   * reach straight ahead of them (see `frontWithinReach`) and they are content with the
+   * view from where they stand (see `contentWithView`). They are blocked if someone who
    * isn't moving stood in their way with no free cell to step round them into (boxed in),
    * or they got less than a fraction of a full step's walk the way they were heading. That
    * way is round anyone in their way who isn't moving, when there is a free cell to step
@@ -702,9 +836,24 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       } else if (boxedIn || distanceMovedAlong(start, attendee, heading) < BLOCKED_PROGRESS * attendee.speed * dt) {
         attendee.blocked = true;
         attendee.patienceLeft -= dt;
-        if (attendee.patienceLeft <= TIME_EPSILON || frontWithinReach(cellOf(attendee))) attendee.settled = true;
+        if (
+          attendee.patienceLeft <= TIME_EPSILON ||
+          (frontWithinReach(cellOf(attendee)) && contentWithView(attendee))
+        ) {
+          attendee.settled = true;
+        }
       }
     }
+  }
+
+  /**
+   * Whether the Enjoyment an Attendee would earn where they stand, leaving any Crush aside,
+   * is a big enough share of the full rate for them to be content to stand there against a
+   * front. Anywhere in the Front Zone earns the full rate, so everyone is content there.
+   */
+  function contentWithView(attendee: Attendee): boolean {
+    const rate = enjoymentRate(venue.enjoyment, venue.frontZoneRows, attendee.y, false);
+    return rate >= attendee.frontContentment * venue.enjoyment.fullRate - CONTENTMENT_TOLERANCE;
   }
 
   /**
@@ -720,17 +869,17 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   }
 
   /**
-   * How far an Attendee can walk along `heading` before coming closer than
-   * `closestApproach` to anyone, as long as that is no further than `stride`: beyond it,
-   * any distance over `stride` may be given. Only those within a stride of coming that
-   * close can stop them, so nobody further away is looked at.
+   * How far an Attendee can walk along `heading` before coming closer than `limit` (by
+   * default `closestApproach`) to anyone, as long as that is no further than `stride`:
+   * beyond it, any distance over `stride` may be given. Only those within a stride of
+   * coming that close can stop them, so nobody further away is looked at.
    */
-  function roomToWalk(walker: Attendee, heading: Position, stride: number): number {
+  function roomToWalk(walker: Attendee, heading: Position, stride: number, limit = closestApproach): number {
     let room = Infinity;
-    for (const index of crowd.near(walker, stride + closestApproach)) {
+    for (const index of crowd.near(walker, stride + limit)) {
       const other = attendees[index]!;
       if (other === walker) continue;
-      room = Math.min(room, distanceUntilWithin(walker, heading, other, closestApproach));
+      room = Math.min(room, distanceUntilWithin(walker, heading, other, limit));
     }
     return room;
   }
@@ -1429,6 +1578,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         (cell) => columnsFromSideWall(cell) < venue.edgeBandColumns && cell.row < venue.frontZoneRows,
       );
       if (edgeSpotCells.length === 0) edgeSpotCells = spotCells;
+      for (const cell of spotCells) isSpotCell[cellIndex(cell)] = true;
+      for (const cell of edgeSpotCells) isEdgeSpotCell[cellIndex(cell)] = true;
       admitArrivals();
     },
 
@@ -1451,6 +1602,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       chooseSpots();
       chooseWaysRoundBarriers();
       const walks = walkTowardsSpots(simulated);
+      driftForward(simulated);
       separateCrowd(simulated);
       settleWhereSatisfied(walks, simulated);
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createGig, type Cell, type EagernessConfiguration, type Gig, type VenueConfiguration } from "./gig";
+import {
+  createGig,
+  type AttendeeSnapshot,
+  type Cell,
+  type EagernessConfiguration,
+  type Gig,
+  type VenueConfiguration,
+} from "./gig";
 import { clubVenue } from "./venues";
 
 /** The seed most tests use, so every run of the suite meets the same Crowd. */
@@ -185,6 +192,11 @@ function row(rowIndex: number, ...columns: number[]): Cell[] {
 }
 
 /** Steps the Gig `count` times with a fixed timestep. */
+/** The cell a point (such as an Attendee's centre) lies in. */
+function cellAt(position: { x: number; y: number }): Cell {
+  return { column: Math.floor(position.x), row: Math.floor(position.y) };
+}
+
 function stepTimes(gig: { step(dt: number): void }, count: number, dt = 0.1): void {
   for (let i = 0; i < count; i++) gig.step(dt);
 }
@@ -679,7 +691,11 @@ describe("Settling against a front", () => {
    * at the Stage edge in row 2 and the second is blocked behind them in row 3 from about
    * 5.27s, with the Stage two rows straight ahead.
    */
-  function singleFileVenue(frontReachRows: number, patienceSeconds: number): VenueConfiguration {
+  function singleFileVenue(
+    frontReachRows: number,
+    patienceSeconds: number,
+    overrides: Partial<VenueConfiguration> = {},
+  ): VenueConfiguration {
     return smallVenue({
       floor: { columns: 1, rows: 12 },
       stage: { column: 0, row: 0, columns: 1, rows: 2 },
@@ -688,8 +704,27 @@ describe("Settling against a front", () => {
       attendeeSpeed: 2,
       frontReachRows,
       eagerness: eagerness({ patience: patience(patienceSeconds) }),
+      ...overrides,
     });
   }
+
+  /**
+   * Settings under which only the full Enjoyment rate will do for anyone to be content at
+   * a front, with a Front Zone taking in the three rows of Floor in front of the Stage.
+   */
+  const ONLY_THE_FULL_RATE_WILL_DO: Partial<VenueConfiguration> = {
+    frontZoneRows: 5,
+    enjoyment: { fullRate: 1, fadeRows: 2, furthestBehindFraction: 0.2, inCrushFraction: 1 },
+    eagerness: eagerness({ patience: patience(1000), frontContentment: { least: 1, most: 1 } }),
+  };
+
+  it("counts the Stage as a front for everyone, however eager", () => {
+    const gig = createGig(singleFileVenue(2, 1000, ONLY_THE_FULL_RATE_WILL_DO), SEED);
+    gig.openDoors();
+
+    stepTimes(gig, 55); // 5.5s: the second just blocked
+    expect(gig.snapshot().attendees.map((attendee) => attendee.settled)).toEqual([true, true]);
+  });
 
   it("Settles a blocked Attendee at once when the Stage is within reach straight ahead", () => {
     const gig = createGig(singleFileVenue(2, 1000), SEED);
@@ -714,7 +749,7 @@ describe("Settling against a front", () => {
   it("counts the area beside the Stage as a front", () => {
     // The Stage covers only column 0. Everyone wants its front cell (0, 2); the second
     // Attendee is boxed in beside it at (1, 2), under the off-limits area beside the Stage.
-    const venue = (frontReachRows: number) =>
+    const venue = (frontReachRows: number, overrides: Partial<VenueConfiguration> = {}) =>
       smallVenue({
         floor: { columns: 2, rows: 12 },
         stage: { column: 0, row: 0, columns: 1, rows: 2 },
@@ -723,9 +758,10 @@ describe("Settling against a front", () => {
         arrivalWindow: 4,
         attendeeSpeed: 2,
         frontReachRows,
+        ...overrides,
       });
-    const settledAfter = (frontReachRows: number) => {
-      const gig = createGig(venue(frontReachRows), SEED);
+    const settledAfter = (frontReachRows: number, overrides: Partial<VenueConfiguration> = {}) => {
+      const gig = createGig(venue(frontReachRows, overrides), SEED);
       gig.openDoors();
       stepTimes(gig, 150);
       return gig.snapshot().attendees.map((attendee) => attendee.settled);
@@ -733,6 +769,8 @@ describe("Settling against a front", () => {
 
     expect(settledAfter(1)).toEqual([true, true]);
     expect(settledAfter(0)).toEqual([true, false]);
+    // However eager they are.
+    expect(settledAfter(1, ONLY_THE_FULL_RATE_WILL_DO)).toEqual([true, true]);
   });
 
   it("doesn't Settle an Attendee who isn't blocked just because a front is near", () => {
@@ -763,7 +801,7 @@ describe("Settling against a front", () => {
    * row 5). Nobody minds a packed Spot, so everyone's Spot is in the front row, and
    * patience is long enough that nobody Settles from running out of it.
    */
-  function barrierVenue(frontReachRows: number): VenueConfiguration {
+  function barrierVenue(frontReachRows: number, overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
     return smallVenue({
       floor: { columns: 7, rows: 14 },
       stage: { column: 0, row: 0, columns: 7, rows: 2 },
@@ -772,6 +810,7 @@ describe("Settling against a front", () => {
       arrivalWindow: 12,
       setLength: 40,
       frontReachRows,
+      ...overrides,
     });
   }
   const BARRIER = { column: 3, row: 5 };
@@ -781,24 +820,90 @@ describe("Settling against a front", () => {
    * stand, played out to the end of the Set.
    */
   function cellsSettledIn(venue: VenueConfiguration): { settledIn: Cell[]; stillWalking: Cell[] } {
+    const { settledIn, stillWalking } = whoSettledWhere(venue);
+    return { settledIn: settledIn.map(({ cell }) => cell), stillWalking: stillWalking.map(({ cell }) => cell) };
+  }
+
+  /** An Attendee's Eagerness and a cell they stood in. */
+  interface EagerIn {
+    readonly cell: Cell;
+    readonly eagerness: number;
+  }
+
+  /**
+   * Like `cellsSettledIn`, with each Attendee's Eagerness: the cell each Attendee stood in
+   * when they Settled, and where those still walking stand at the end of the Set.
+   */
+  function whoSettledWhere(venue: VenueConfiguration): { settledIn: EagerIn[]; stillWalking: EagerIn[] } {
     const gig = createGig(venue, SEED);
     gig.placeBarrier(BARRIER);
     gig.openDoors();
-    const settledIn = new Map<number, Cell>();
+    const settledIn = new Map<number, EagerIn>();
     while (gig.snapshot().phase === "Running") {
       gig.step(0.1);
-      for (const { id, settled, position } of gig.snapshot().attendees) {
-        if (settled && !settledIn.has(id)) {
-          settledIn.set(id, { column: Math.floor(position.x), row: Math.floor(position.y) });
-        }
+      for (const { id, settled, position, eagerness } of gig.snapshot().attendees) {
+        if (settled && !settledIn.has(id)) settledIn.set(id, { cell: cellAt(position), eagerness });
       }
     }
     const stillWalking = gig
       .snapshot()
       .attendees.filter(({ settled }) => !settled)
-      .map(({ position }) => ({ column: Math.floor(position.x), row: Math.floor(position.y) }));
+      .map(({ position, eagerness }) => ({ cell: cellAt(position), eagerness }));
     return { settledIn: [...settledIn.values()], stillWalking };
   }
+
+  /** Whether a cell is in the two rows straight behind `BARRIER`. */
+  const justBehindBarrier = ({ column, row }: Cell) =>
+    column >= BARRIER.column - 1 && column <= BARRIER.column + 1 && row > BARRIER.row && row <= BARRIER.row + 2;
+
+  /**
+   * Enjoyment that fades fast behind the Front Zone: from 2 cells behind it on, the rate
+   * is a fifth of the full rate.
+   */
+  const FAST_FADE = { fullRate: 1, fadeRows: 2, furthestBehindFraction: 0.2, inCrushFraction: 1 };
+
+  /**
+   * The Crowd piling up behind the Barrier, with Enjoyment that fades fast behind a Front
+   * Zone `frontZoneRows` deep, and Eagerness spread evenly, setting how content each
+   * Attendee is to stand against a front from `least` to `most` of the full rate.
+   */
+  function contentmentVenue(frontZoneRows: number, least: number, most: number): VenueConfiguration {
+    return barrierVenue(2, {
+      frontZoneRows,
+      enjoyment: FAST_FADE,
+      eagerness: eagerness({ draws: 1, frontContentment: { least, most } }),
+    });
+  }
+
+  it("Settles a blocked Attendee against a Barrier in the Front Zone at once, however eager", () => {
+    // The Front Zone reaches back past the rows behind the Barrier. Everyone needs at least
+    // half the full rate, and the eager nearly all of it, which they would get nowhere
+    // behind the Front Zone.
+    const { settledIn } = whoSettledWhere(contentmentVenue(9, 0.5, 1));
+
+    const behind = settledIn.filter(({ cell }) => justBehindBarrier(cell));
+    expect(behind.some(({ eagerness }) => eagerness > 0.7)).toBe(true);
+    expect(behind.some(({ eagerness }) => eagerness < 0.5)).toBe(true);
+  });
+
+  it("Settles only the less eager against a Barrier far behind the Front Zone; the eager keep pushing", () => {
+    // Behind the Barrier (rows 6–7) the rate is a fifth of the full rate, which is enough
+    // only for an Attendee with an Eagerness up to 0.2.
+    const { settledIn, stillWalking } = whoSettledWhere(contentmentVenue(3, 0, 1));
+
+    const settledBehind = settledIn.filter(({ cell }) => justBehindBarrier(cell));
+    expect(settledBehind.length).toBeGreaterThan(0);
+    for (const { eagerness } of settledBehind) expect(eagerness).toBeLessThanOrEqual(0.2);
+    expect(stillWalking.some(({ cell, eagerness }) => justBehindBarrier(cell) && eagerness > 0.2)).toBe(true);
+  });
+
+  it("Settles everyone against a front, however far back, when nobody needs any Enjoyment to be content", () => {
+    // As before contentment existed: a contentment of 0 for everyone.
+    const { settledIn } = whoSettledWhere(contentmentVenue(3, 0, 0));
+
+    const settledBehind = settledIn.filter(({ cell }) => justBehindBarrier(cell));
+    expect(settledBehind.some(({ eagerness }) => eagerness > 0.5)).toBe(true);
+  });
 
   it("Settles blocked Attendees against a Barrier within reach, but not one further ahead", () => {
     const { settledIn, stillWalking } = cellsSettledIn(barrierVenue(2));
@@ -840,6 +945,244 @@ describe("Settling against a front", () => {
     expect(play(second)).toEqual(played);
     first.retry();
     expect(play(first)).toEqual(played);
+  });
+});
+
+describe("drifting forward", () => {
+  /** Drifting as most tests here use it: a look ahead every second, at half walking speed, into any cell less packed than one Attendee. */
+  const DRIFT = { interval: 1, speedFraction: 0.5, roomBelow: 1 };
+
+  /**
+   * With this seed, in the Venues below, a very slow Attendee arrives first and a fast,
+   * impatient one just after. The fast one catches the slow one up, is held up behind them
+   * and Settles there, mid-Floor, while the slow one walks on and leaves open Floor ahead.
+   */
+  const SLOW_LEADER_SEED = 3;
+
+  /** A Venue 16 rows deep, a single file wide unless a test says otherwise, for a slow leader and a fast follower. */
+  function slowLeaderVenue(overrides: Partial<VenueConfiguration> = {}): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 1, rows: 16 },
+      stage: { column: 0, row: 0, columns: 1, rows: 2 },
+      entrance: { column: 0, row: 15, columns: 1 },
+      capacity: 2,
+      arrivalWindow: 3,
+      attendeeSpeed: 2,
+      eagerness: eagerness({ speed: { least: 0.05, most: 2 }, patience: patience(0.3) }),
+      ...overrides,
+    });
+  }
+
+  /** The fast follower as the Set goes on, sampled every step of 0.1s from when they Settle. */
+  interface Follower {
+    readonly settledAt: Cell;
+    readonly samples: readonly AttendeeSnapshot[];
+  }
+
+  /** Plays the whole Set and follows the fast follower from when they Settle. */
+  function followTheFollower(venue: VenueConfiguration, barriers: readonly Cell[] = []): Follower {
+    const gig = createGig(venue, SLOW_LEADER_SEED);
+    for (const barrier of barriers) expect(gig.placeBarrier(barrier)).toEqual({ accepted: true });
+    gig.openDoors();
+    const samples: AttendeeSnapshot[] = [];
+    while (gig.snapshot().phase === "Running") {
+      gig.step(0.1);
+      const follower = gig.snapshot().attendees[1];
+      if (follower?.settled || samples.length > 0) samples.push(follower!);
+    }
+    const [leader, follower] = gig.snapshot().attendees;
+    expect(leader!.eagerness).toBeLessThan(0.1);
+    expect(follower!.eagerness).toBeGreaterThan(0.5);
+    expect(samples.length).toBeGreaterThan(0);
+    return { settledAt: cellAt(samples[0]!.position), samples };
+  }
+
+  /**
+   * Checks that an Attendee stays where they Settled, give or take the little the Crowd
+   * jostles them as they come to a stop: never as much as a tenth of a cell.
+   */
+  function expectStaysPut(samples: readonly { readonly position: { x: number; y: number } }[]): void {
+    const [first] = samples;
+    for (const { position } of samples) {
+      expect(Math.hypot(position.x - first!.position.x, position.y - first!.position.y)).toBeLessThan(0.1);
+    }
+  }
+
+  it("lets a Settled Attendee drift forward into open space over the Set, staying Settled", () => {
+    const { settledAt, samples } = followTheFollower(slowLeaderVenue({ drift: DRIFT }));
+
+    expect(settledAt.row).toBeGreaterThanOrEqual(12);
+    for (const sample of samples) expect(sample.settled).toBe(true);
+    // Right behind the slow leader, who has reached the Stage, with their Spot moved there.
+    const last = samples[samples.length - 1]!;
+    expect(cellAt(last.position)).toEqual({ column: 0, row: 3 });
+    expect(last.spot).toEqual({ column: 0, row: 3 });
+  });
+
+  it("drifts slowly: never faster than the Venue's fraction of the Attendee's walking speed", () => {
+    const { samples } = followTheFollower(slowLeaderVenue({ drift: DRIFT }));
+
+    const walkingSpeed = 2 * (0.05 + (2 - 0.05) * samples[0]!.eagerness);
+    for (let i = 1; i < samples.length; i++) {
+      const moved = Math.hypot(
+        samples[i]!.position.x - samples[i - 1]!.position.x,
+        samples[i]!.position.y - samples[i - 1]!.position.y,
+      );
+      expect(moved).toBeLessThanOrEqual(DRIFT.speedFraction * walkingSpeed * 0.1 + 1e-9);
+    }
+  });
+
+  it("moves nobody who has Settled when drifting is turned off", () => {
+    for (const venue of [slowLeaderVenue(), slowLeaderVenue({ drift: { ...DRIFT, interval: 0 } })]) {
+      const { settledAt, samples } = followTheFollower(venue);
+
+      expect(settledAt.row).toBeGreaterThanOrEqual(12);
+      expectStaysPut(samples);
+    }
+  });
+
+  it("leaves a Settled Attendee with no open space ahead where they are", () => {
+    // The single file from "Settling against a front": the second Settles at once behind the
+    // first, who is at the Stage, so the only cell ahead of them is full.
+    const gig = createGig(
+      smallVenue({
+        floor: { columns: 1, rows: 12 },
+        stage: { column: 0, row: 0, columns: 1, rows: 2 },
+        entrance: { column: 0, row: 11, columns: 1 },
+        capacity: 2,
+        attendeeSpeed: 2,
+        frontReachRows: 2,
+        drift: DRIFT,
+      }),
+      SEED,
+    );
+    gig.openDoors();
+    stepTimes(gig, 60);
+    const samples: AttendeeSnapshot[] = [];
+    for (let i = 0; i < 500; i++) {
+      gig.step(0.1);
+      const [first, second] = gig.snapshot().attendees;
+      expect([first!.settled, second!.settled]).toEqual([true, true]);
+      samples.push(second!);
+    }
+    expectStaysPut(samples);
+  });
+
+  it("goes diagonally round the end of a Barrier, never through it", () => {
+    // Five columns wide, with a Barrier across columns 1–3 of row 10 and the Entrance at
+    // column 3: the follower Settles straight behind the Barrier's end.
+    const venue = slowLeaderVenue({
+      floor: { columns: 5, rows: 16 },
+      stage: { column: 0, row: 0, columns: 5, rows: 2 },
+      entrance: { column: 3, row: 15, columns: 1 },
+      drift: DRIFT,
+    });
+    const barrier = { column: 2, row: 10 };
+    const { settledAt, samples } = followTheFollower(venue, [barrier]);
+
+    expect(settledAt).toEqual({ column: 3, row: 11 });
+    const last = samples[samples.length - 1]!;
+    expect(last.position.y).toBeLessThan(barrier.row);
+    for (const sample of samples) {
+      expect(sample.settled).toBe(true);
+      expect(distanceToRegion(sample.position, { column: 1, row: 10, columns: 3, rows: 1 })).toBeGreaterThanOrEqual(
+        venue.attendeeRadius - 1e-9,
+      );
+    }
+  });
+
+  it("lets an Attendee with an Edge Preference drift only along their wall band, within the Front Zone", () => {
+    // Both arrive by the right-hand wall, in the band of one column; everyone has an Edge Preference.
+    const edgeVenue = (frontZoneRows: number) =>
+      slowLeaderVenue({
+        floor: { columns: 5, rows: 16 },
+        stage: { column: 0, row: 0, columns: 5, rows: 2 },
+        entrance: { column: 4, row: 15, columns: 1 },
+        edgePreferenceShare: 1,
+        edgeBandColumns: 1,
+        frontZoneRows,
+        drift: DRIFT,
+      });
+
+    // With the whole Venue in the Front Zone, they drift up the wall, every Spot in the band.
+    const throughout = followTheFollower(edgeVenue(16));
+    expect(throughout.samples[0]!.edgePreference).toBe(true);
+    expect(throughout.settledAt.row).toBeGreaterThanOrEqual(12);
+    expect(throughout.samples[throughout.samples.length - 1]!.position.y).toBeLessThan(6);
+    for (const { spot } of throughout.samples) expect(spot!.column).toBe(4);
+
+    // Settled behind a Front Zone of 8 rows, they have nowhere to drift to.
+    const behind = followTheFollower(edgeVenue(8));
+    expect(behind.settledAt.row).toBeGreaterThanOrEqual(12);
+    expectStaysPut(behind.samples);
+  });
+
+  /**
+   * A Crowd held up behind a line of Barriers across row 9, with gaps a column wide at
+   * columns 0, 4, 8 and 12, and open Floor in front of it. Patience runs out, so everyone
+   * has Settled well before the end of the Set.
+   */
+  function lineVenue(drift: VenueConfiguration["drift"]): VenueConfiguration {
+    return smallVenue({
+      floor: { columns: 13, rows: 18 },
+      stage: { column: 0, row: 0, columns: 13, rows: 2 },
+      entrance: { column: 4, row: 17, columns: 5 },
+      capacity: 100,
+      arrivalWindow: 15,
+      setLength: 60,
+      attendeeRadius: 0.35,
+      frontZoneRows: 5,
+      frontReachRows: 2,
+      eagerness: eagerness({
+        draws: 3,
+        speed: { least: 0.6, most: 1.4 },
+        patience: { least: 3, most: 8 },
+        crowdAversion: { least: 0.5, most: 0.05 },
+      }),
+      drift,
+    });
+  }
+  const LINE = [2, 6, 10].map((column) => ({ column, row: 9 }));
+
+  /** Plays the line Venue to the end of the Set, calling `afterStep` after every step. */
+  function playLine(drift: VenueConfiguration["drift"], afterStep: (gig: Gig) => void = () => {}): Gig {
+    const gig = createGig(lineVenue(drift), SEED);
+    for (const barrier of LINE) expect(gig.placeBarrier(barrier)).toEqual({ accepted: true });
+    gig.openDoors();
+    while (gig.snapshot().phase === "Running") {
+      gig.step(0.1);
+      afterStep(gig);
+    }
+    return gig;
+  }
+
+  /** Drifting that counts a cell as open with up to two Attendees' worth of packing in and around it. */
+  const LOOSE_DRIFT = { ...DRIFT, roomBelow: 2 };
+
+  it("lets a Crowd held up behind a line of Barriers work its way round to the open Floor in front", () => {
+    const inFront = (gig: Gig) => gig.snapshot().attendees.filter(({ position }) => position.y < 9).length;
+
+    expect(inFront(playLine(LOOSE_DRIFT))).toBeGreaterThan(inFront(playLine(undefined)) + 5);
+  });
+
+  it("adds no Compression: a Settled Crowd drifting forward squashes nobody", () => {
+    let everyoneSettled = false;
+    let movesWhileSettled = 0;
+    const spots = new Map<number, string>();
+    playLine(LOOSE_DRIFT, (gig) => {
+      const { attendees } = gig.snapshot();
+      everyoneSettled ||= attendees.length === 100 && attendees.every(({ settled }) => settled);
+      if (!everyoneSettled) return;
+      for (const attendee of attendees) {
+        expect(attendee.compression).toBe(0);
+        const spot = JSON.stringify(attendee.spot);
+        if (spots.has(attendee.id) && spots.get(attendee.id) !== spot) movesWhileSettled++;
+        spots.set(attendee.id, spot);
+      }
+    });
+
+    expect(everyoneSettled).toBe(true);
+    expect(movesWhileSettled).toBeGreaterThan(5);
   });
 });
 
@@ -1381,11 +1724,6 @@ describe("Edge Preference", () => {
   /** How many columns lie between a cell and the nearer side wall of a Venue: 0 beside one. */
   function columnsFromSideWall(venue: VenueConfiguration, { column }: Cell): number {
     return Math.min(column, venue.floor.columns - 1 - column);
-  }
-
-  /** The cell an Attendee's centre stands in. */
-  function cellAt(position: { x: number; y: number }): Cell {
-    return { column: Math.floor(position.x), row: Math.floor(position.y) };
   }
 
   /** An Edge Preference Venue whose Front Zone takes in the four rows of Floor in front of its two-row Stage. */

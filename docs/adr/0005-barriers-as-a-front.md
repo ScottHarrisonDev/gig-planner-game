@@ -23,3 +23,7 @@ Making a Barrier a place people are content to stand against, as they are at the
 ## Update (#32)
 
 Tuning the club Venue settled on `frontReachRows` 2, with `maxSeverity` 30 for the total Severity. With a reach of 2, an empty layout and the tested 3-Barrier layouts (including 3 across row 8) end in a Shutdown, while a line of 7 Barriers across row 10 gets through the Set. Figures are in `docs/research/2026-12-crush-tuning-findings.md`.
+
+## Update (#33)
+
+Refined by ADR-0006: a blocked Attendee now Settles against a front only if the Enjoyment rate where they stand is good enough for their Eagerness, so a Barrier far behind the Front Zone holds fewer people, and Settled Attendees drift forward into open space over the Set.

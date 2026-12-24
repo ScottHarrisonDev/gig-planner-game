@@ -19,16 +19,20 @@ export const clubVenue: VenueConfiguration = {
     speed: { least: 0.6, most: 1.4 },
     patience: { least: 8, most: 20 },
     crowdAversion: { least: 0.5, most: 0.05 },
+    // Against a Barrier behind the Front Zone, the least eager are content anywhere, and the
+    // most eager only where they would earn over a third of the full Enjoyment rate.
+    frontContentment: { least: 0, most: 0.35 },
   },
   edgePreferenceShare: 0.05,
   edgeBandColumns: 2,
   frontZoneRows: 9,
   frontReachRows: 2,
   densityThreshold: 1.6,
-  // An empty layout reaches a total Severity of about 320–400 over the Set, the
-  // 3-Barrier layouts of the difficulty tests about 90 or more, and the recorded 7-Barrier layout of the difficulty
-  // tests under 5 (seeds 1–10): see docs/research/2026-12-crush-tuning-findings.md.
+  // An empty layout reaches a total Severity of about 320–440 over the Set, the
+  // 3-Barrier layouts of the difficulty tests about 180 or more, and the recorded 7-Barrier layout of the difficulty
+  // tests under 5 (seeds 1–4): see docs/research/2026-12-crush-tuning-findings.md.
   maxSeverity: 30,
   enjoyment: { fullRate: 1, fadeRows: 8, furthestBehindFraction: 0.2, inCrushFraction: 0.25 },
   penaltyPerSeverity: 150,
+  drift: { interval: 1, speedFraction: 0.5, roomBelow: 2.5 },
 };

@@ -3,7 +3,7 @@ import { createGig, type Cell, type GigSnapshot } from "./gig";
 import { clubVenue } from "./venues";
 
 /**
- * Difficulty targets for the club Venue (#20, #28), tuned in #32: with no Barriers, or only a few, the
+ * Difficulty targets for the club Venue (#20, #28), tuned in #32 and #33: with no Barriers, or only a few, the
  * Gig ends in a Shutdown; a well-planned layout of 7 gets through the Set. Each layout is
  * played over several seeds, since the Crowd differs from seed to seed.
  */
@@ -50,8 +50,9 @@ function lineAcross(row: number): Cell[] {
 const LINE_AT_ROW_10: readonly Cell[] = [...lineAcross(10), { column: 12, row: 13 }];
 
 /**
- * A line further back, across row 15, with one more Barrier in front of the middle gap:
- * about as safe, but the Crowd Settles far from the Stage.
+ * A line further back, across row 15, with one more Barrier in front of the middle gap.
+ * Only the less eager are content to stand behind a Barrier this far back (#33): the keen
+ * fans push on round it, and the Crowd held behind it drifts forward over the Set.
  */
 const LINE_AT_ROW_15: readonly Cell[] = [...lineAcross(15), { column: 12, row: 11 }];
 
@@ -88,14 +89,26 @@ describe("difficulty on the club Venue", () => {
   }, TIMEOUT);
 
   it.each(SEEDS)(
-    "scores less for Settling the Crowd further back behind Barriers, however safe (seed %i)",
+    "scores less for holding the Crowd further back behind Barriers (seed %i)",
     (seed) => {
       const nearer = play(LINE_AT_ROW_10, seed);
       const furtherBack = play(LINE_AT_ROW_15, seed);
 
+      // It gets through the Set, but the keen fans who push on round it cost Severity.
       expect(furtherBack.phase).toBe("Complete");
-      expect(furtherBack.score!.enjoyment).toBeLessThan(nearer.score!.enjoyment);
       expect(furtherBack.score!.total).toBeLessThan(nearer.score!.total);
+    },
+    TIMEOUT,
+  );
+
+  it.each(SEEDS)(
+    "ends the Set with more of the Crowd in front of a line across row 15 than behind it (seed %i)",
+    (seed) => {
+      const { attendees } = play(LINE_AT_ROW_15, seed);
+      const inFront = attendees.filter(({ position }) => position.y < 15).length;
+      const behind = attendees.filter(({ position }) => position.y > 16).length;
+
+      expect(inFront).toBeGreaterThan(behind);
     },
     TIMEOUT,
   );

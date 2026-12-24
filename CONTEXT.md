@@ -40,8 +40,12 @@ All the Attendees on the Floor, taken together.
 _Avoid_: Audience, people
 
 **Settled**:
-The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, when they are blocked with a front just ahead of them (the Stage, a Barrier, the top wall or the area beside the Stage, within a few rows straight ahead up their column towards the Stage), or when they have been blocked for longer than their Eagerness will put up with. An Attendee held up by someone in front who is not moving (Settled, or stuck themselves) steps round them if there is open space beside or diagonally ahead; only being boxed in with no way round counts as blocked.
+The state of an Attendee who has stopped trying to advance towards the Stage and is watching the Set. An Attendee Settles when they reach their Spot, when they are blocked with a front just ahead of them (the Stage, a Barrier, the top wall or the area beside the Stage, within a few rows straight ahead up their column towards the Stage) and are content with the view from where they stand, or when they have been blocked for longer than their Eagerness will put up with. How good a view will content them depends on their Eagerness, measured by the Enjoyment they would earn there: anywhere in the Front Zone contents everyone, while behind it only the less eager are content, and fewer the further back it is. An Attendee held up by someone in front who is not moving (Settled, or stuck themselves) steps round them if there is open space beside or diagonally ahead; only being boxed in with no way round counts as blocked. A Settled Attendee never pushes, but may still Drift Forward.
 _Avoid_: Stopped, arrived, idle
+
+**Drifting Forward**:
+A Settled Attendee shuffling slowly into open space one row nearer the Stage, straight ahead or diagonally, every so often over the Set. They stay Settled and never push or squash anyone, and never go through a Barrier or into the Stage or the area beside it; an Attendee with an Edge Preference only drifts within their wall band in the Front Zone. Over the Set it lets a Crowd held back by Barriers seep forward round their ends and through the gaps. It is a change of place, unlike Dancing.
+_Avoid_: Creeping, un-Settling
 
 **Eagerness**:
 How keen one Attendee is to get close to the Stage. It varies from Attendee to Attendee: the more eager walk faster, put up with being blocked for longer and mind a packed area less. It does not set where they want to end up: every Attendee without an Edge Preference wants to be as near the Stage as possible. Later it will also vary by Act and be reduced by Security.
@@ -58,7 +62,7 @@ The place on the Floor an Attendee is currently heading for: the most appealing 
 _Avoid_: Target, destination
 
 **Dancing**:
-The movement a Settled Attendee makes while watching the Set.
+The movement a Settled Attendee makes on the spot while watching the Set. It never takes them anywhere: see Drifting Forward.
 _Avoid_: Jiggle
 
 ### Safety and scoring

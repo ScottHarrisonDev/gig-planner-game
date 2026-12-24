@@ -171,3 +171,39 @@ With `maxSeverity` 30:
 - Pens of 7 near the Stage still fail: the Barriers have to sit far enough back to give a real front. A plain line of 6 already gets through, which matches "roughly 7" being the least that works.
 
 The difficulty tests (`src/difficulty.test.ts`) check these targets on the club Venue over seeds 1–4: empty and four 3-Barrier layouts end in a Shutdown, R10 completes, and R15 Scores below R10. The file is slow (about a minute and a half), because each Set is simulated at 1/60.
+
+## Follow-up: contentment at a front and drifting forward (#33, ADR-0006)
+
+A blocked Attendee now Settles against a front only if the Enjoyment rate where they stand is at least their `frontContentment` share of the full rate, and Settled Attendees drift forward into open space. Tuned with a throwaway harness (bundled with `rolldown` and run with plain `node`, 8 in parallel, outside `src/`), step 1/60, `maxSeverity` set very high. "front/behind" counts Attendees in front of the line and more than a row behind it at the end of the Set. R10, R8 and R15 are the layouts of the #32 section; L15 is the line of 6 across row 15 alone; R20 is a line of 6 across row 20 plus `{12,17}`.
+
+Contentment on its own is far too strong unless its `most` is low. The rate is already a quarter of the full rate by row 16 and a fifth from row 17, so with `least` 0.2 or more nobody is content behind a far line, everyone squeezes through the gaps, and R15, L15 and R20 total 330–430, as bad as an empty Floor. The ranges tried, with drift on (seeds 1–2):
+
+| `frontContentment` | R10 | R15 | L15 | R20 |
+|---|---|---|---|---|
+| 0.2–0.8, 0.3–0.9, 0.1–0.9 | 4–22 | 280–390 | 310–390 | 340–450 |
+| 0–1, 0–0.8, 0–0.7, 0–0.6 | 1–15 | 180–360 | 240–370 | 250–400 |
+| 0–0.5 | 2–4 | 110–160 | 190–240 | 140–205 |
+| 0–0.4 | 1–4 | 28–97 | 84–137 | 8–52 |
+| **0–0.35 (chosen)** | 2–4 | 10–15 | 34–45 | 5–8 |
+| 0–0.3 | 1–4 | 2–12 | 5–47 | 1–2 |
+
+Drifting alone (`roomBelow` 2) moved R20 from 323/175 front/behind to about 350/150 and added about 3k Enjoyment; `roomBelow` 2.5 or 3 moves people a little more, and an `interval` of 0.5 instead of 1 changed little.
+
+**Chosen:** `frontContentment` { least 0, most 0.35 }, `drift` { interval 1, speedFraction 0.5, roomBelow 2.5 }. Seeds 1–4:
+
+| Layout | Total Severity | Enjoyment | front/behind |
+|---|---|---|---|
+| empty | 321–440 | 29.2–29.7k | |
+| 3 across row 8 / 5 / 10, T | 187–549 | 29.4–30.4k | |
+| R10 (recorded) | 1.0–3.9 | 26.8–27.6k | 314–342 / 154–182 |
+| R8 | 3.3–15.1 | 29.6–29.7k | |
+| R15 | 9.9–26.8 | 26.4–27.2k | 410–426 / 74–90 |
+
+Before #33, R10 was 1.5–4.9 at 26.2–26.7k Enjoyment and R15 1.1–2.2 at 23.1–24.7k, with 360–382 / 118–140 front/behind. R20 is now 411–419 / 81–89 against 298–323 / 175–200 before.
+
+Conclusions:
+
+- The recorded R10 layout still completes, with more Enjoyment than before, because the Crowd behind it drifts forward.
+- R15 still completes on seeds 1–4 but with much less headroom (up to 27 of 30), and Scores below R10 on every seed because of its Severity penalty: on seed 3 its Enjoyment is slightly higher than R10's. Holding the Crowd far back is no longer the safe choice.
+- A Settled Attendee straight behind the middle of a Barrier can't drift (both diagonals are Barrier), and drift picks at random between equally good cells, so some drift into those dead ends.
+- Two or three Barriers in the Front Zone (for example at row 6) behave as before: everyone is content there, and the Gig ends in a Shutdown at about 33–44s, as it did before #33.
