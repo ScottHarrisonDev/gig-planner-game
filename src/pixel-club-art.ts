@@ -343,6 +343,7 @@ export function createPixelClub(venue: VenueConfiguration) {
     return canvas;
   };
   const litVenue = venueLayer(true);
+  const darkVenue = venueLayer(false);
 
   // --- Every Attendee variant in every pose, so a frame is one drawImage per Attendee.
   const atlas = layer(ATTENDEE_WIDTH * VARIANTS, ATTENDEE_HEIGHT * 3);
@@ -463,11 +464,13 @@ export function createPixelClub(venue: VenueConfiguration) {
   };
 
   return function draw(ctx: Ctx, snapshot: GigSnapshot, { time, still, showHeat, ghost }: PixelClubOptions): void {
+    // At a Shutdown the lights go out and everyone stops.
+    const shut = snapshot.phase === "Shutdown";
     const playing = snapshot.phase === "Running" && !still;
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(litVenue, 0, 0);
+    ctx.drawImage(shut ? darkVenue : litVenue, 0, 0);
     drawAct(ctx, time, playing);
-    drawFootlights(ctx, time, playing);
+    if (!shut) drawFootlights(ctx, time, playing);
     // Barriers and Attendees are drawn from the back (Stage) to the front, so nearer ones overlap.
     const items: { y: number; draw: () => void }[] = [];
     for (const { cells } of snapshot.barriers) {
@@ -505,7 +508,8 @@ export function createPixelClub(venue: VenueConfiguration) {
       }),
     );
     if (showHeat && snapshot.phase !== "Planning") drawHeat(ctx);
-    if (snapshot.phase !== "Planning") drawCrushes(ctx, snapshot, time, still || snapshot.phase !== "Running");
+    // The Crushes stay in view after a Shutdown, to show what went wrong.
+    if (snapshot.phase === "Running" || shut) drawCrushes(ctx, snapshot, time, still || shut);
     if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
   };
 }

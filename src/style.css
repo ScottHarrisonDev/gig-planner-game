@@ -245,6 +245,22 @@ button.half {
   color: var(--cyan);
 }
 
+/* The Shutdown card sits low, so the Crushes that caused it stay in view above it. */
+.card.lost {
+  margin-top: 110px;
+  border-color: var(--orange);
+}
+
+.card.lost h2 {
+  color: #ff9a5c;
+}
+
+.score {
+  font-size: 72px;
+  line-height: 1;
+  margin-top: 8px;
+}
+
 .card p {
   margin: 10px 0 0;
   text-wrap: balance;
@@ -313,6 +329,15 @@ button.half {
 
   .card h2 {
     font-size: 34px;
+  }
+
+  .card.lost {
+    margin-top: 60px;
+  }
+
+  .score {
+    font-size: 48px;
+    margin-top: 2px;
   }
 
   .card dl {

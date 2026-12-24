@@ -9,6 +9,7 @@ import {
   formatSetTime,
   PHASE_TITLES,
   PLANNING_HINT,
+  scoreLines,
   SEVERITY_BLOCKS,
   SEVERITY_CRITICAL_PERCENT,
   severityBlocksLit,
@@ -19,9 +20,6 @@ import { venueScale } from "./layout";
 /** A Barrier icon for the tray's allowance. */
 const BARRIER_ICON =
   '<svg width="30" height="18" viewBox="0 0 15 9"><path d="M0 0h15v2H0zM0 2h1v7H0zM14 2h1v7h-1zM4 2h1v5H4zM7 2h1v5H7zM10 2h1v5h-1zM1 6h13v1H1z"/></svg>';
-
-/** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
-const MAX_CRUSHES_LISTED = 5;
 
 export interface Page {
   /** The box the Venue's canvas goes in; result cards lie over it. */
@@ -130,23 +128,13 @@ export function createPage(venue: VenueConfiguration): Page {
 }
 
 function shutdownCard(): string {
-  return `<div class="card"><h2>Shutdown</h2><p>The Crushes reached maximum Severity, so the Gig was closed early.</p></div>`;
+  return `<div class="card lost"><h2>Shutdown</h2><p>The Crushes reached maximum Severity, so the Gig was closed early.</p></div>`;
 }
 
-/** A completed Gig's Score with its breakdown: the Crowd's Enjoyment, then the penalty for each Crush, worst first. */
+/** A completed Gig's Score, large, with its breakdown and the total. */
 function scoreCard(score: ScoreSnapshot, venue: VenueConfiguration): string {
-  const worstFirst = [...score.crushPenalties].sort((a, b) => b.penalty - a.penalty);
-  const lines = worstFirst
-    .slice(0, MAX_CRUSHES_LISTED)
-    .map(
-      ({ crushId, severity, penalty }) =>
-        `<dt>Crush ${crushId + 1}, Severity ${severityPercent(severity, venue.maxSeverity)}%</dt><dd class="less">-${formatPoints(penalty)}</dd>`,
-    );
-  const rest = worstFirst.slice(MAX_CRUSHES_LISTED);
-  if (rest.length > 0) {
-    const restPenalty = rest.reduce((sum, { penalty }) => sum + penalty, 0);
-    lines.push(`<dt>${rest.length} more Crush${rest.length === 1 ? "" : "es"}</dt><dd class="less">-${formatPoints(restPenalty)}</dd>`);
-  }
-  if (worstFirst.length === 0) lines.push("<dt>No Crushes</dt><dd>-0</dd>");
-  return `<div class="card"><h2>Gig complete</h2><dl><dt>Enjoyment</dt><dd>+${formatPoints(score.enjoyment)}</dd>${lines.join("")}<dt class="total">Score</dt><dd class="total">${formatPoints(score.total)}</dd></dl></div>`;
+  const lines = scoreLines(score, venue.maxSeverity)
+    .map(({ label, points, penalty }) => `<dt>${label}</dt><dd${penalty ? ' class="less"' : ""}>${points}</dd>`)
+    .join("");
+  return `<div class="card"><h2>Gig complete</h2><div class="score">${formatPoints(score.total)}</div><dl>${lines}<dt class="total">Score</dt><dd class="total">${formatPoints(score.total)}</dd></dl></div>`;
 }

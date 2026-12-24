@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { barriersLeftLabel, formatClock, formatPoints, formatSetTime, severityBlocksLit, severityPercent } from "./format";
+import {
+  barriersLeftLabel,
+  formatClock,
+  formatPoints,
+  formatSetTime,
+  scoreLines,
+  severityBlocksLit,
+  severityPercent,
+} from "./format";
 
 describe("formatClock", () => {
   it("rounds up to whole seconds", () => {
@@ -47,5 +55,35 @@ describe("severityBlocksLit", () => {
     expect(severityBlocksLit(15.3, 30)).toBe(10);
     expect(severityBlocksLit(30, 30)).toBe(20);
     expect(severityBlocksLit(60, 30)).toBe(20);
+  });
+});
+
+describe("scoreLines", () => {
+  const penalty = (crushId: number, severity: number) => ({ crushId, severity, penalty: severity * 150 });
+
+  it("lists the three worst Crushes, then adds up the rest", () => {
+    const crushPenalties = [penalty(0, 0.1), penalty(1, 3), penalty(2, 0.3), penalty(3, 0.5), penalty(4, 1), penalty(5, 0.2)];
+    const severityPenalty = crushPenalties.reduce((sum, c) => sum + c.penalty, 0);
+    const lines = scoreLines({ total: 10000 - severityPenalty, enjoyment: 10000, severityPenalty, crushPenalties }, 30);
+    expect(lines).toEqual([
+      { label: "Enjoyment", points: "+10,000", penalty: false },
+      { label: "Crush 2, Severity 10%", points: "-450", penalty: true },
+      { label: "Crush 5, Severity 3%", points: "-150", penalty: true },
+      { label: "Crush 4, Severity 1%", points: "-75", penalty: true },
+      { label: "3 more Crushes", points: "-90", penalty: true },
+    ]);
+  });
+
+  it("says one more Crush for a single extra", () => {
+    const crushPenalties = [penalty(0, 1), penalty(1, 2), penalty(2, 3), penalty(3, 4)];
+    const lines = scoreLines({ total: 0, enjoyment: 1500, severityPenalty: 1500, crushPenalties }, 30);
+    expect(lines.at(-1)?.label).toBe("1 more Crush");
+  });
+
+  it("says No Crushes when there were none", () => {
+    expect(scoreLines({ total: 5000, enjoyment: 5000, severityPenalty: 0, crushPenalties: [] }, 30)).toEqual([
+      { label: "Enjoyment", points: "+5,000", penalty: false },
+      { label: "No Crushes", points: "-0", penalty: false },
+    ]);
   });
 });

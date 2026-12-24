@@ -1,5 +1,5 @@
 /** Wording and numbers for the page around the Venue. Holds no game rules. */
-import type { Phase, PlanningRefusal } from "./gig";
+import type { Phase, PlanningRefusal, ScoreSnapshot } from "./gig";
 
 /** What the player is told when the Gig refuses a planning call. */
 export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
@@ -62,4 +62,41 @@ export const SEVERITY_CRITICAL_PERCENT = 75;
 export function severityBlocksLit(totalSeverity: number, maxSeverity: number): number {
   if (totalSeverity <= 0) return 0;
   return Math.max(1, Math.floor((severityPercent(totalSeverity, maxSeverity) / 100) * SEVERITY_BLOCKS));
+}
+
+/** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
+export const MAX_CRUSHES_LISTED = 3;
+
+/** One line of the Score's breakdown under the Score itself. */
+export interface ScoreLine {
+  readonly label: string;
+  readonly points: string;
+  /** Whether the line takes points away, shown in the error colour. */
+  readonly penalty: boolean;
+}
+
+/**
+ * The breakdown of a completed Gig's Score: the Crowd's Enjoyment, then the three
+ * worst Crushes and the rest added up, or "No Crushes" if there were none.
+ */
+export function scoreLines(score: ScoreSnapshot, maxSeverity: number): ScoreLine[] {
+  const lines: ScoreLine[] = [{ label: "Enjoyment", points: `+${formatPoints(score.enjoyment)}`, penalty: false }];
+  const worstFirst = [...score.crushPenalties].sort((a, b) => b.penalty - a.penalty);
+  for (const { crushId, severity, penalty } of worstFirst.slice(0, MAX_CRUSHES_LISTED)) {
+    lines.push({
+      label: `Crush ${crushId + 1}, Severity ${severityPercent(severity, maxSeverity)}%`,
+      points: `-${formatPoints(penalty)}`,
+      penalty: true,
+    });
+  }
+  const rest = worstFirst.slice(MAX_CRUSHES_LISTED);
+  if (rest.length > 0) {
+    lines.push({
+      label: `${rest.length} more Crush${rest.length === 1 ? "" : "es"}`,
+      points: `-${formatPoints(rest.reduce((sum, { penalty }) => sum + penalty, 0))}`,
+      penalty: true,
+    });
+  }
+  if (worstFirst.length === 0) lines.push({ label: "No Crushes", points: "-0", penalty: false });
+  return lines;
 }
