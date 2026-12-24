@@ -76,6 +76,13 @@ export interface VenueConfiguration {
   readonly crowdStiffness: number;
   /** How many Barriers the player may place during the Planning Phase. */
   readonly barrierAllowance: number;
+  /**
+   * How many Attendees standing still (Settled, or held up) make a cell too full for an
+   * Attendee, from the least to the most eager. Nobody chooses a Spot in a cell too full for
+   * them, and one held up with such a cell straight ahead Settles where they are instead of
+   * pushing into it. Left out, cells are never too full.
+   */
+  readonly cellCapacity?: EagernessRange;
   /** How Eagerness is spread across the Crowd and what it does to each Attendee. */
   readonly eagerness: EagernessConfiguration;
   /**
@@ -102,6 +109,19 @@ export interface VenueConfiguration {
    * `EagernessConfiguration.frontContentment`). 0 means nobody Settles against a front.
    */
   readonly frontReachRows: number;
+  /**
+   * Whether a Barrier only counts as a front (see `frontReachRows`) once the space just
+   * beyond it is full for the Attendee (see `cellCapacity`). Left out, a Barrier is always a
+   * front.
+   */
+  readonly barriersHoldOnlyWhenFull?: boolean;
+  /**
+   * Prototype: big connected crowds lean forward (see `GroupLeanConfiguration`). Left out,
+   * nobody leans.
+   */
+  readonly groupLean?: GroupLeanConfiguration;
+  /** Prototype: how hard someone still walking pushes, in Attendees' worth of pushing: 1 if left out. */
+  readonly walkingPush?: number;
   /**
    * The safe limit on a cell's Density. A connected group of Floor cells above it is a
    * Crush.
@@ -143,6 +163,24 @@ export interface DriftConfiguration {
   readonly speedFraction: number;
   /** How packed a cell may be, and still count as open space to drift into. */
   readonly roomBelow: number;
+  /**
+   * Whether a Settled Attendee with no open space ahead drifts sideways into open space
+   * instead: one cell the way that leads nearer the front of the Floor (behind a Barrier,
+   * towards its nearer end), or where both ways are as near, towards the middle of the
+   * Venue. Left out, nobody does.
+   */
+  readonly towardsMiddle?: boolean;
+  /**
+   * How packed the cell beside an Attendee may be, and still count as open space to drift
+   * sideways into (see `towardsMiddle`). Left out, it is `roomBelow`.
+   */
+  readonly sidewaysRoomBelow?: number;
+  /**
+   * Prototype: a Settled Attendee with no other way to drift spreads sideways, one cell
+   * left or right into whichever is less packed, if it is at least this much less packed
+   * than where they stand, even though it is no nearer the front. Left out, nobody spreads.
+   */
+  readonly spreadMargin?: number;
 }
 
 /**
@@ -284,6 +322,28 @@ export type PlanningRefusal =
   /** The Barrier would cut some cell of the Entrance off from the front of the Floor. */
   | "seals-entrance";
 
+/**
+ * Prototype: a Group is a connected area (side by side, not diagonally) of Floor cells each
+ * holding at least `crowdedAt` Attendees; Barriers and the Stage split Groups. Everyone
+ * Settled in a Group bigger than `safeSize` Attendees leans straight towards the Stage, with
+ * `strength` Attendees' worth of push for every `safeSize` Attendees the Group is over it.
+ * The lean is push like any other: the Stage and Barriers absorb it, and it squashes those
+ * caught in front.
+ */
+export interface GroupLeanConfiguration {
+  readonly crowdedAt: number;
+  readonly safeSize: number;
+  readonly strength: number;
+}
+
+/** Prototype: a Group bigger than its safe size (see `GroupLeanConfiguration`). */
+export interface GroupSnapshot {
+  /** Its cells, in row then column order. */
+  readonly cells: readonly Cell[];
+  /** How many Attendees stand in it. */
+  readonly size: number;
+}
+
 export interface GigSnapshot {
   readonly phase: Phase;
   /** Seconds of the Set played so far. */
@@ -303,6 +363,8 @@ export interface GigSnapshot {
   readonly density: readonly (readonly number[])[];
   /** Every Crush so far, in the order they formed. */
   readonly crushes: readonly CrushSnapshot[];
+  /** Prototype: every Group leaning forward (see `GroupLeanConfiguration`). */
+  readonly leaningGroups?: readonly GroupSnapshot[];
   /**
    * The Severity of every Crush so far, added up, including those that have died down.
    * The Gig is Shut down when it reaches the Venue's `maxSeverity`.
@@ -352,6 +414,9 @@ export interface Gig {
  * (for example ten steps of 0.1) lands exactly on the time they add up to.
  */
 const TIME_EPSILON = 1e-9;
+
+/** Straight up the Venue, towards the Stage: the way Attendees in a big Group lean. */
+const TOWARDS_STAGE: Position = { x: 0, y: -1 };
 
 /**
  * Most passes of the hard no-overlap rule per step. Pushing one pair apart can squash
@@ -482,6 +547,8 @@ interface Attendee {
   readonly crowdAversion: number;
   /** The share of the full Enjoyment rate they need to be content against a front (see `EagernessConfiguration.frontContentment`). */
   readonly frontContentment: number;
+  /** How many standing still make a cell too full for them (see `VenueConfiguration.cellCapacity`); Infinity if never. */
+  readonly fullAt: number;
   /** Whether the Attendee wants a Spot beside a side wall, within the Front Zone (see `edgeSpotCells`). */
   readonly edgePreference: boolean;
   /** The Spot the Attendee is heading for, or Settled in; null until they first choose one. */
@@ -557,6 +624,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    */
   let flowField!: FlowField;
   let crushes!: Crush[];
+  /** Prototype: the Groups leaning forward, found when push was last measured. */
+  let leaningGroups: GroupSnapshot[] = [];
   let nextCrushId!: number;
   /** Supplies every random choice of the Set, restarted from the seed for each Set. */
   let random!: Random;
@@ -606,6 +675,11 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       stageDistanceCost.push(STAGE_DISTANCE_WEIGHT * distanceBetween(middle, nearestPointInRegion(middle, venue.stage)));
     }
   }
+  /**
+   * How many Attendees standing still (Settled, or held up) are in each cell, indexed by
+   * `cellIndex`, counted at the start of each step (see `cellCapacity`).
+   */
+  let stillInCell: number[] = [];
   /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
   let crowd!: CrowdGrid;
 
@@ -618,6 +692,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     barrierRegions = [];
     flowField = flowFieldAround(barriers.values());
     crushes = [];
+    leaningGroups = [];
     nextCrushId = 0;
     random = createRandom(seed);
     edgePreferenceRandom = createRandom(seed ^ EDGE_PREFERENCE_SEED_MIX);
@@ -629,6 +704,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     isEdgeSpotCell = [];
     waysToSpots = new Map();
     crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
+    stillInCell = [];
   }
   returnToPlanning();
 
@@ -661,6 +737,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         patienceLeft: byEagerness(patience, eagerness),
         crowdAversion: byEagerness(crowdAversion, eagerness),
         frontContentment: byEagerness(frontContentment, eagerness),
+        fullAt: venue.cellCapacity ? byEagerness(venue.cellCapacity, eagerness) : Infinity,
         edgePreference,
         spot: null,
         nextSpotChoice: 0,
@@ -753,7 +830,13 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       if (!attendee.drift) {
         if (!dueToLookAhead(attendee, drift.interval, dt)) continue;
         packing ??= measurePacking();
-        attendee.drift = openCellAhead(attendee, packing, drift.roomBelow) ?? null;
+        attendee.drift =
+          openCellAhead(attendee, packing, drift.roomBelow) ??
+          (drift.towardsMiddle
+            ? openCellTowardsMiddle(attendee, packing, drift.sidewaysRoomBelow ?? drift.roomBelow)
+            : undefined) ??
+          (drift.spreadMargin !== undefined ? emptierCellAside(attendee, packing, drift.spreadMargin) : undefined) ??
+          null;
         if (!attendee.drift) continue;
       }
       shuffleForward(attendee, attendee.drift, drift.speedFraction * attendee.speed * dt);
@@ -788,6 +871,50 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       open.push(cell);
     }
     return open.length > 0 ? mostAppealingSpot(open, spotCosts(attendee, packing)) : undefined;
+  }
+
+  /**
+   * The open cell beside an Attendee to drift sideways into, if any, less packed than
+   * `roomBelow`: on the side whose way to the front of the Floor is shorter than from where
+   * they stand (behind a Barrier, towards its nearer end), or, where neither is, on the side
+   * towards the middle of the Venue if that is nearer the middle. Like drifting forward,
+   * only into cells they could choose as a Spot.
+   */
+  function openCellTowardsMiddle(attendee: Attendee, packing: readonly number[], roomBelow: number): Cell | undefined {
+    const here = cellOf(attendee);
+    const allowed = attendee.edgePreference ? isEdgeSpotCell : isSpotCell;
+    const usable = (cell: Cell) =>
+      isOpenFloor(cell) && allowed[cellIndex(cell)] && packingAt(packing, cell) - packingShare(here, cell) < roomBelow;
+    const sides = [-1, 1].map((step) => ({ column: here.column + step, row: here.row })).filter(isOpenFloor);
+    const toFront = (cell: Cell) => flowField.distanceToFront(cell);
+    const nearer = sides.filter((cell) => toFront(cell) < toFront(here) - EQUAL_APPEAL_TOLERANCE);
+    if (nearer.length > 0) {
+      const best = nearer.reduce((a, b) => (toFront(b) < toFront(a) ? b : a));
+      return usable(best) ? best : undefined;
+    }
+    const middle = venue.floor.columns / 2;
+    const fromMiddle = (cell: Cell) => Math.abs(cell.column + 0.5 - middle);
+    const inwards = { column: here.column + (here.column + 0.5 < middle ? 1 : -1), row: here.row };
+    return isOpenFloor(inwards) && fromMiddle(inwards) < fromMiddle(here) && usable(inwards) ? inwards : undefined;
+  }
+
+  /** Prototype: the less packed cell beside an Attendee, if it is at least `margin` less packed than theirs (see `DriftConfiguration.spreadMargin`). */
+  function emptierCellAside(attendee: Attendee, packing: readonly number[], margin: number): Cell | undefined {
+    const here = cellOf(attendee);
+    const allowed = attendee.edgePreference ? isEdgeSpotCell : isSpotCell;
+    const packedHere = packingAt(packing, here);
+    let best: Cell | undefined;
+    let bestPacked = packedHere - margin;
+    for (const step of [-1, 1]) {
+      const side = { column: here.column + step, row: here.row };
+      if (!isOpenFloor(side) || !allowed[cellIndex(side)]) continue;
+      const packed = packingAt(packing, side) - packingShare(here, side) + 1;
+      if (packed < bestPacked) {
+        best = side;
+        bestPacked = packed;
+      }
+    }
+    return best;
   }
 
   /**
@@ -838,12 +965,37 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         attendee.patienceLeft -= dt;
         if (
           attendee.patienceLeft <= TIME_EPSILON ||
-          (frontWithinReach(cellOf(attendee)) && contentWithView(attendee))
+          (frontWithinReach(cellOf(attendee), attendee) && contentWithView(attendee)) ||
+          fullAhead(attendee, heading)
         ) {
           attendee.settled = true;
         }
       }
     }
+  }
+
+  /** Counts the Attendees standing still in each cell (see `stillInCell`). */
+  function countStillInCells(): void {
+    if (!venue.cellCapacity) return;
+    stillInCell = new Array<number>(venue.floor.columns * venue.floor.rows).fill(0);
+    for (const attendee of attendees) {
+      if (!attendee.settled && !attendee.blocked) continue;
+      const cell = cellOf(attendee);
+      if (isFloorCell(cell)) stillInCell[cellIndex(cell)]!++;
+    }
+  }
+
+  /** Whether a cell already holds as many standing still as it comfortably can, not counting `attendee`. */
+  function isFull(cell: Cell, attendee: Attendee): boolean {
+    if (attendee.fullAt === Infinity || !isFloorCell(cell)) return false;
+    const self = (attendee.settled || attendee.blocked) && sameCell(cellOf(attendee), cell) ? 1 : 0;
+    return (stillInCell[cellIndex(cell)] ?? 0) - self >= attendee.fullAt;
+  }
+
+  /** Whether the cell straight ahead of an Attendee, the way they are heading, is full. */
+  function fullAhead(attendee: Attendee, heading: Position): boolean {
+    const ahead = cellOf({ x: attendee.x + heading.x, y: attendee.y + heading.y });
+    return !sameCell(ahead, cellOf(attendee)) && isFull(ahead, attendee);
   }
 
   /**
@@ -861,9 +1013,21 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * beside the Stage) lies within `frontReachRows` cells straight ahead of a cell, up its
    * column towards the Stage.
    */
-  function frontWithinReach({ column, row }: Cell): boolean {
+  function frontWithinReach({ column, row }: Cell, attendee: Attendee): boolean {
     for (let ahead = 1; ahead <= venue.frontReachRows; ahead++) {
-      if (!isOpenFloor({ column, row: row - ahead })) return true;
+      const cell = { column, row: row - ahead };
+      if (isOpenFloor(cell)) continue;
+      if (venue.barriersHoldOnlyWhenFull && isFloorCell(cell) && roomBeyond(cell, attendee)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  /** Whether any open cell in the row just beyond a Barrier cell, beside or straight past it, is not full for an Attendee. */
+  function roomBeyond({ column, row }: Cell, attendee: Attendee): boolean {
+    for (let sideways = -1; sideways <= 1; sideways++) {
+      const beyond = { column: column + sideways, row: row - 1 };
+      if (isOpenFloor(beyond) && !isFull(beyond, attendee)) return true;
     }
     return false;
   }
@@ -1037,14 +1201,43 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * them and draws nothing from the Gig's random choices.
    */
   function measureCompression(): void {
-    const pushers = attendees.map((attendee) => ({
+    const lean = leanOfEach();
+    const pushers = attendees.map((attendee, index) => ({
       position: { x: attendee.x, y: attendee.y },
-      heading: attendee.settled ? null : headingTowardsSpot(attendee, "look").heading,
+      ...(attendee.settled
+        ? lean[index]! > 0 ? { heading: TOWARDS_STAGE, strength: lean[index]! } : { heading: null }
+        : { heading: headingTowardsSpot(attendee, "look").heading, strength: venue.walkingPush ?? 1 }),
     }));
     const push = measurePush(pushers, { radius: venue.attendeeRadius, obstacles: pushAbsorbers });
     attendees.forEach((attendee, index) => {
       attendee.compression = 1 - Math.exp(-push[index]! / venue.crowdStiffness);
     });
+  }
+
+  /**
+   * Prototype: how hard each Attendee leans forward as part of a big Group (see
+   * `GroupLeanConfiguration`), in the order of `attendees`, and records the leaning Groups.
+   */
+  function leanOfEach(): number[] {
+    const lean = new Array<number>(attendees.length).fill(0);
+    leaningGroups = [];
+    const { groupLean } = venue;
+    if (!groupLean) return lean;
+    const { columns, rows } = venue.floor;
+    const inCell = Array.from({ length: rows * columns }, (): number[] => []);
+    attendees.forEach((attendee, index) => {
+      const cell = cellOf(attendee);
+      if (isFloorCell(cell) && cell.column < columns) inCell[cellIndex(cell)]!.push(index);
+    });
+    const crowded = (cell: Cell) => isFloorCell(cell) && inCell[cellIndex(cell)]!.length >= groupLean.crowdedAt;
+    for (const cells of connectedAreas(crowded)) {
+      const members = cells.flatMap((cell) => inCell[cellIndex(cell)]!);
+      if (members.length <= groupLean.safeSize) continue;
+      leaningGroups.push({ cells, size: members.length });
+      const strength = (groupLean.strength * (members.length - groupLean.safeSize)) / groupLean.safeSize;
+      for (const index of members) lean[index] = strength;
+    }
+    return lean;
   }
 
   /**
@@ -1198,6 +1391,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     let bestCost = Infinity;
     for (const cell of candidates) {
       const cost = costOf(cell);
+      if (cost === Infinity) continue;
       if (cost < bestCost - EQUAL_APPEAL_TOLERANCE) {
         equallyBest = [cell];
         bestCost = cost;
@@ -1225,6 +1419,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     // anywhere also gives the walk from them to anywhere.
     const wayFromStanding = wayToSpot(standing);
     return (spot) => {
+      if (isFull(spot, attendee)) return Infinity;
       const packed = packingAt(packing, spot) - packingShare(standing, spot);
       const walk = wayFromStanding.distanceToFront(spot);
       return (
@@ -1456,8 +1651,15 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
    * column order of their first cell.
    */
   function areasOverThreshold(density: number[][]): Cell[][] {
+    return connectedAreas((cell) => isFloorCell(cell) && density[cell.row]![cell.column]! > venue.densityThreshold);
+  }
+
+  /**
+   * Every connected area (side by side, not diagonally) of cells that are `isOver`. Each
+   * area's cells, and the areas themselves, are in row then column order of their first cell.
+   */
+  function connectedAreas(isOver: (cell: Cell) => boolean): Cell[][] {
     const { columns, rows } = venue.floor;
-    const isOver = (cell: Cell) => isFloorCell(cell) && density[cell.row]![cell.column]! > venue.densityThreshold;
     const seen = new Set<string>();
     const areas: Cell[][] = [];
     for (let row = 0; row < rows; row++) {
@@ -1599,6 +1801,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       // Only simulate the part of this step that falls inside the Set.
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
+      countStillInCells();
       chooseSpots();
       chooseWaysRoundBarriers();
       const walks = walkTowardsSpots(simulated);
@@ -1636,6 +1839,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
           enjoyment,
         })),
         crushes: crushes.map(({ id, cells, severity }) => ({ id, cells: [...cells], severity })),
+        leaningGroups: leaningGroups.map(({ cells, size }) => ({ cells: [...cells], size })),
         totalSeverity: totalSeverity(),
         enjoyment: totalEnjoyment(),
         score: phase === "Complete" ? score() : null,

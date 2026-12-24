@@ -24,6 +24,8 @@ export interface Pusher {
   readonly position: Position;
   /** The unit direction the Attendee is walking, or null once they have Settled. */
   readonly heading: Position | null;
+  /** How hard they push, in Attendees' worth of pushing: 1 if left out. Ignored without a heading. */
+  readonly strength?: number;
 }
 
 /** What the Crowd is pushing in, as far as push is concerned. */
@@ -126,7 +128,7 @@ function tracePush(pushers: readonly Pusher[], { radius, obstacles }: PushSurrou
     lost: new Array<number>(count).fill(0),
   };
   /** Push each Attendee holds that they have not yet passed on: to begin with, their own. */
-  const waiting = pushers.map(({ heading }) => (heading ? 1 : 0));
+  const waiting = pushers.map(({ heading, strength }) => (heading ? (strength ?? 1) : 0));
   /** The direction of all the push each Attendee has received, weighted by how much. */
   const arriving = pushers.map(() => ({ x: 0, y: 0 }));
   const leaningOf: (Leaning | undefined)[] = [];

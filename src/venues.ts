@@ -14,6 +14,14 @@ export const clubVenue: VenueConfiguration = {
   separationRate: 20,
   crowdStiffness: 5,
   barrierAllowance: 10,
+  // Prototype: how many standing still make a cell too full, least to most eager (see cellCapacity).
+  cellCapacity: { least: 3, most: 4 },
+  // Prototype: a Barrier holds people back only once the space beyond it is full for them.
+  barriersHoldOnlyWhenFull: true,
+  // Prototype: crowds of 3+ a cell, joined side by side, lean forward once over 30 people.
+  groupLean: { crowdedAt: 3, safeSize: 30, strength: 0.15 },
+  // Prototype: a crowd still walking pushes a fifth as hard, so moving lines don't crush.
+  walkingPush: 0.2,
   eagerness: {
     draws: 3,
     speed: { least: 0.6, most: 1.4 },
@@ -34,5 +42,5 @@ export const clubVenue: VenueConfiguration = {
   maxSeverity: 30,
   enjoyment: { fullRate: 1, fadeRows: 8, furthestBehindFraction: 0.2, inCrushFraction: 0.25 },
   penaltyPerSeverity: 150,
-  drift: { interval: 1, speedFraction: 0.5, roomBelow: 2.5 },
+  drift: { interval: 0.5, speedFraction: 0.5, roomBelow: 2.5, towardsMiddle: true, sidewaysRoomBelow: 3.5, spreadMargin: 1 },
 };

@@ -405,6 +405,26 @@ export function createPixelClub(venue: VenueConfiguration) {
     ctx.globalAlpha = 1;
   };
 
+  /** Prototype: a faint dashed line round each Group leaning forward (see `GroupLeanConfiguration`). */
+  const drawGroups = (ctx: Ctx, snapshot: GigSnapshot): void => {
+    ctx.globalAlpha = 0.7;
+    for (const { cells } of snapshot.leaningGroups ?? []) {
+      const inside = new Set(cells.map(({ column, row }) => row * columns + column));
+      const has = (row: number, column: number): boolean => column >= 0 && column < columns && inside.has(row * columns + column);
+      for (const { column, row } of cells) {
+        const x = column * CELL;
+        const y = RIG_HEIGHT + row * CELL;
+        for (let d = 0; d < CELL; d += 4) {
+          if (!has(row - 1, column)) rect(ctx, PALETTE.magenta, x + d, y, 2, 1);
+          if (!has(row + 1, column)) rect(ctx, PALETTE.magenta, x + d, y + CELL - 1, 2, 1);
+          if (!has(row, column - 1)) rect(ctx, PALETTE.magenta, x, y + d, 1, 2);
+          if (!has(row, column + 1)) rect(ctx, PALETTE.magenta, x + CELL - 1, y + d, 1, 2);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  };
+
   /**
    * A line round the outside of each Crush going on, switching between cream and yellow
    * 3 times a second (steady when `still`), and a tag with its share of the way to a Shutdown.
@@ -509,6 +529,7 @@ export function createPixelClub(venue: VenueConfiguration) {
     );
     if (showHeat && snapshot.phase !== "Planning") drawHeat(ctx);
     // The Crushes stay in view after a Shutdown, to show what went wrong.
+    if (snapshot.phase === "Running") drawGroups(ctx, snapshot);
     if (snapshot.phase === "Running" || shut) drawCrushes(ctx, snapshot, time, still || shut);
     if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
   };
