@@ -7,6 +7,7 @@
  * holds no game rules.
  */
 import { areaBesideStage, type Cell, type GigSnapshot, type VenueConfiguration } from "./gig";
+import type { Ghost } from "./placement";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -120,6 +121,8 @@ export interface PixelClubOptions {
   readonly time: number;
   /** Stops all movement that is only decoration (prefers-reduced-motion). */
   readonly still: boolean;
+  /** What letting go would do during the Planning Phase, drawn on top of everything. */
+  readonly ghost: Ghost | null;
 }
 
 function layer(width: number, height: number): { canvas: HTMLCanvasElement; ctx: Ctx } {
@@ -207,7 +210,36 @@ export function createPixelClub(venue: VenueConfiguration) {
     rect(ctx, PALETTE.barrierRail, x + w - 1, y + 2, 1, 6);
   };
 
-  return function draw(ctx: Ctx, snapshot: GigSnapshot, { time, still }: PixelClubOptions): void {
+  const drawGhost = (ctx: Ctx, ghost: Ghost): void => {
+    const first = ghost.cells[0];
+    if (!first) return;
+    const x = first.column * CELL;
+    const y = RIG_HEIGHT + first.row * CELL;
+    const w = ghost.cells.length * CELL;
+    if (ghost.kind === "place") {
+      ctx.globalAlpha = 0.6;
+      drawBarrier(ctx, x, y, w);
+      ctx.globalAlpha = 1;
+    } else if (ghost.kind === "refused") {
+      ctx.globalAlpha = 0.9;
+      rect(ctx, PALETTE.danger, x, y, w, CELL);
+      ctx.globalAlpha = 1;
+      // The cross means "no" without relying on red.
+      for (let i = 0; i < CELL; i++) {
+        rect(ctx, PALETTE.white, x + w / 2 - 4 + i, y + i, 1, 1);
+        rect(ctx, PALETTE.white, x + w / 2 + 3 - i, y + i, 1, 1);
+      }
+    }
+    const colour = ghost.kind === "refused" ? PALETTE.refused : ghost.kind === "remove" ? PALETTE.yellow : PALETTE.cyan;
+    const left = x - 3, top = y - 3, right = x + w + 3, bottom = y + CELL + 4;
+    for (const [cx, sx] of [[left, 1], [right, -1]] as const)
+      for (const [cy, sy] of [[top, 1], [bottom, -1]] as const) {
+        rect(ctx, colour, sx > 0 ? cx : cx - 5, sy > 0 ? cy : cy - 1, 5, 1);
+        rect(ctx, colour, sx > 0 ? cx : cx - 1, sy > 0 ? cy : cy - 5, 1, 5);
+      }
+  };
+
+  return function draw(ctx: Ctx, snapshot: GigSnapshot, { time, still, ghost }: PixelClubOptions): void {
     const playing = snapshot.phase === "Running" && !still;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(litVenue, 0, 0);
@@ -219,5 +251,6 @@ export function createPixelClub(venue: VenueConfiguration) {
       const first = cells[0];
       if (first) drawBarrier(ctx, first.column * CELL, RIG_HEIGHT + first.row * CELL, cells.length * CELL);
     }
+    if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
   };
 }

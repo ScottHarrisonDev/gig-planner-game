@@ -1,14 +1,12 @@
 import p5 from "p5";
 import {
-  barrierCellsAt,
-  type BarrierSnapshot,
   type Cell,
   type Gig,
   type GigSnapshot,
   type VenueConfiguration,
 } from "./gig";
-import { REFUSAL_MESSAGES } from "./format";
 import type { Page } from "./page";
+import { createPlacementInput } from "./placement";
 import { artSize, CELL, cellAtPoint, createPixelClub, RIG_HEIGHT } from "./pixel-club-art";
 
 /** Size of one grid cell on the canvas, in art pixels. */
@@ -29,7 +27,7 @@ export interface GigView {
 
 /**
  * A thin p5.js layer: it draws the Gig's snapshot into the page's Venue box, turns
- * presses on the Floor into planning calls, and steps the Gig with a fixed-timestep
+ * presses on the Floor into planning calls (see `placement.ts`), and steps the Gig with a fixed-timestep
  * accumulator. It holds no game rules. The Venue is drawn at art-pixel size and
  * enlarged by CSS. Every frame it hands the snapshot to the page, which shows the
  * header, the tray and the results.
@@ -46,23 +44,8 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
   new p5((p: p5) => {
     const size = artSize(venue);
     const drawClub = createPixelClub(venue);
+    const input = createPlacementInput(gig);
     let accumulator = 0;
-    /** The reason the last planning call was refused, shown until the next call is accepted. */
-    let message = "";
-    /** The Floor cell under the pointer, if any. */
-    let hovered: Cell | null = null;
-
-    /**
-     * Whether a Barrier could go on the hovered cell, remembered for that cell until the
-     * next press, so the Gig's check (which routes around every Barrier) isn't run each frame.
-     */
-    let preview: { cell: Cell; canPlace: boolean } | null = null;
-    const canPlaceAt = (cell: Cell): boolean => {
-      if (preview?.cell.column !== cell.column || preview.cell.row !== cell.row) {
-        preview = { cell, canPlace: gig.canPlaceBarrier(cell).accepted };
-      }
-      return preview.canPlace;
-    };
 
     p.setup = () => {
       const canvas = p.createCanvas(size.width, size.height);
@@ -76,19 +59,22 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       );
       const cellUnder = (event: PointerEvent): Cell | null =>
         cellAtPoint({ x: event.clientX, y: event.clientY }, element.getBoundingClientRect(), venue);
-      element.addEventListener("pointermove", (event) => {
-        hovered = cellUnder(event);
-      });
-      element.addEventListener("pointerleave", () => {
-        hovered = null;
-      });
       element.addEventListener("pointerdown", (event) => {
-        const cell = cellUnder(event);
-        hovered = cell;
-        if (!cell) return;
-        const result = barrierCovering(gig.snapshot(), cell) ? gig.removeBarrier(cell) : gig.placeBarrier(cell);
-        message = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
-        preview = null;
+        if (!event.isPrimary || event.button > 0) return;
+        // Keep getting moves and the release even when the pointer leaves the canvas.
+        element.setPointerCapture(event.pointerId);
+        input.press(cellUnder(event));
+      });
+      element.addEventListener("pointermove", (event) => {
+        if (event.isPrimary) input.move(cellUnder(event));
+      });
+      element.addEventListener("pointerup", (event) => {
+        if (event.isPrimary) input.release(cellUnder(event), event.pointerType === "mouse");
+      });
+      element.addEventListener("pointercancel", () => input.cancel());
+      element.addEventListener("pointerleave", (event) => {
+        // A captured pointer leaves only once let go; a hovering mouse takes its ghost with it.
+        if (!element.hasPointerCapture(event.pointerId)) input.cancel();
       });
       page.fit(size);
     };
@@ -101,16 +87,19 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       }
 
       const snapshot = gig.snapshot();
-      if (snapshot.phase !== "Planning") message = "";
-      drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, { time: p.millis() / 1000, still: false });
+      if (snapshot.phase !== "Planning") input.clearRefusal();
+      drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, {
+        time: p.millis() / 1000,
+        still: false,
+        ghost: input.ghostFor(snapshot),
+      });
       p.push();
       p.translate(0, RIG_HEIGHT);
-      if (hovered && snapshot.phase === "Planning") drawPlacementPreview(p, snapshot, hovered, canPlaceAt(hovered));
       if (showDensity) drawDensityOverlay(p, snapshot);
       drawAttendees(p, venue, snapshot);
       drawCrushes(p, venue, snapshot);
       p.pop();
-      page.update(snapshot, message);
+      page.update(snapshot, input.refusal);
     };
   }, page.venue);
 
@@ -175,44 +164,6 @@ function severityShare(severity: number, venue: VenueConfiguration): number {
 /** A Severity as a percentage of the Venue's `maxSeverity`. */
 function formatSeverity(severity: number, venue: VenueConfiguration): string {
   return `${Math.floor(severityShare(severity, venue) * 100)}%`;
-}
-
-/** The Barrier covering a cell, if any. */
-function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnapshot | undefined {
-  return snapshot.barriers.find((barrier) =>
-    barrier.cells.some((covered) => covered.column === cell.column && covered.row === cell.row),
-  );
-}
-
-/**
- * Outlines what a click on the hovered cell would do: over a Barrier, that whole Barrier,
- * which the click would remove; elsewhere, the three cells a new Barrier would cover,
- * tinted red when it can't go there.
- */
-function drawPlacementPreview(p: p5, snapshot: GigSnapshot, cell: Cell, canPlace: boolean): void {
-  const existing = barrierCovering(snapshot, cell);
-  p.strokeWeight(1);
-  if (existing) {
-    p.stroke(255, 200, 80);
-    p.noFill();
-    drawCellsOutline(p, existing.cells);
-    return;
-  }
-  if (canPlace) {
-    p.stroke(230);
-    p.fill(150, 160, 175, 110);
-  } else {
-    p.stroke(255, 70, 50);
-    p.fill(255, 40, 40, 90);
-  }
-  drawCellsOutline(p, barrierCellsAt(cell));
-}
-
-/** Draws one rectangle around a run of cells along one row, given left to right. */
-function drawCellsOutline(p: p5, cells: readonly Cell[]): void {
-  const first = cells[0];
-  if (!first) return;
-  p.rect(first.column * CELL_SIZE, first.row * CELL_SIZE, cells.length * CELL_SIZE, CELL_SIZE);
 }
 
 /** Colour of an Attendee with nobody pressing on them. */
