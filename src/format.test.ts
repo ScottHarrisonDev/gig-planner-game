@@ -5,6 +5,8 @@ import {
   formatClock,
   formatPoints,
   formatSetTime,
+  nearMissFor,
+  nearMissSurvived,
   planningHint,
   scoreLines,
   severityBlocksLit,
@@ -39,6 +41,35 @@ describe("severityPercent", () => {
     expect(severityPercent(15.3, 30)).toBe(51);
     expect(severityPercent(0.2, 30)).toBe(0);
     expect(severityPercent(45, 30)).toBe(100);
+  });
+});
+
+describe("nearMissFor", () => {
+  it("warns once Severity passes three quarters of the way to a Shutdown, and again at nine tenths", () => {
+    expect(nearMissFor(22.4, 30)).toBeNull(); // 74%
+    expect(nearMissFor(22.5, 30)).toEqual({
+      percent: 75,
+      title: "Near miss! Severity 75%",
+      detail: "A little more and the Gig is shut down.",
+    });
+    expect(nearMissFor(26.9, 30)?.percent).toBe(75); // 89%
+    expect(nearMissFor(27, 30)).toEqual({
+      percent: 90,
+      title: "Near miss! Severity 90%",
+      detail: "Any more and the Gig is shut down.",
+    });
+  });
+
+  it("gives no warning once the Gig is shut down", () => {
+    expect(nearMissFor(30, 30)).toBeNull();
+    expect(nearMissFor(45, 30)).toBeNull();
+  });
+});
+
+describe("nearMissSurvived", () => {
+  it("marks a Gig that got through with Severity at three quarters of the limit or more", () => {
+    expect(nearMissSurvived(22.4, 30)).toBeNull();
+    expect(nearMissSurvived(26.2, 30)).toBe("Near miss: you got through with Severity at 87%.");
   });
 });
 

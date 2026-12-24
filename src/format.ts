@@ -96,6 +96,37 @@ export function severityBlocksLit(totalSeverity: number, maxSeverity: number): n
   return Math.max(1, Math.floor((severityPercent(totalSeverity, maxSeverity) / 100) * SEVERITY_BLOCKS));
 }
 
+/** The shares of the way to a Shutdown, in percent, at which the Venue warns of a near miss, lowest first. */
+export const NEAR_MISS_PERCENTS: readonly number[] = [SEVERITY_CRITICAL_PERCENT, 90];
+
+/** A near miss warning: what the banner over the Venue says. */
+export interface NearMiss {
+  /** Which of `NEAR_MISS_PERCENTS` has been passed. */
+  readonly percent: number;
+  readonly title: string;
+  readonly detail: string;
+}
+
+/** The highest near miss warning a total Severity has passed, or null below them all. */
+export function nearMissFor(totalSeverity: number, maxSeverity: number): NearMiss | null {
+  const reached = severityPercent(totalSeverity, maxSeverity);
+  const passed = NEAR_MISS_PERCENTS.filter((percent) => reached >= percent && reached < 100);
+  const percent = passed[passed.length - 1];
+  if (percent === undefined) return null;
+  const last = percent === NEAR_MISS_PERCENTS[NEAR_MISS_PERCENTS.length - 1];
+  return {
+    percent,
+    title: `Near miss! Severity ${percent}%`,
+    detail: last ? "Any more and the Gig is shut down." : "A little more and the Gig is shut down.",
+  };
+}
+
+/** The line on a completed Gig's card when it got through close to a Shutdown, or null if it never came close. */
+export function nearMissSurvived(totalSeverity: number, maxSeverity: number): string | null {
+  const reached = severityPercent(totalSeverity, maxSeverity);
+  return reached >= SEVERITY_CRITICAL_PERCENT ? `Near miss: you got through with Severity at ${reached}%.` : null;
+}
+
 /** The most Crushes listed one by one in the Score's breakdown; the rest are added up on one line. */
 export const MAX_CRUSHES_LISTED = 3;
 

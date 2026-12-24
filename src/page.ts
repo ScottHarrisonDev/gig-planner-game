@@ -10,6 +10,8 @@ import {
   formatMoney,
   formatPoints,
   formatSetTime,
+  nearMissFor,
+  nearMissSurvived,
   PHASE_TITLES,
   planningHint,
   scoreLines,
@@ -32,6 +34,9 @@ const TOOL_ICONS: Record<Placeable, string> = {
   security:
     '<svg width="14" height="18" viewBox="0 0 7 9"><path d="M2 0h3v1H2zM1 1h5v1H1zM2 2h3v1H2zM1 3h5v3H1zM0 4h1v2H0zM6 4h1v2H6zM1 6h2v3H1zM4 6h2v3H4z"/></svg>',
 };
+
+/** How long a near miss banner stays over the Venue. */
+const NEAR_MISS_SHOWN_MS = 2600;
 
 export interface Page {
   /** The box the Venue's canvas goes in; result cards lie over it. */
@@ -75,6 +80,7 @@ export function createPage(venue: VenueConfiguration): Page {
     openDoors: element("open-doors", HTMLButtonElement),
     heat: element("heat", HTMLButtonElement),
     again: element("again", HTMLElement),
+    alert: element("alert", HTMLElement),
   };
   const header = document.querySelector("header");
   if (!header) throw new Error("index.html is missing its header");
@@ -108,6 +114,15 @@ export function createPage(venue: VenueConfiguration): Page {
     if (!trayHadFocus || !lost) return;
     const next = [...el.tray.querySelectorAll("button")].find((button) => button.offsetParent !== null);
     next?.focus();
+  };
+
+  /** The near miss warning last shown this Set, as its percent (0 for none), and when its banner goes. */
+  let nearMissShown = 0;
+  let alertTimer: ReturnType<typeof setTimeout> | undefined;
+  const hideAlert = (): void => {
+    clearTimeout(alertTimer);
+    el.alert.hidden = true;
+    el.alert.innerHTML = "";
   };
 
   /** The Phase the result card was last drawn for, so it is built once per Gig end. */
@@ -163,12 +178,25 @@ export function createPage(venue: VenueConfiguration): Page {
     setText(el.enjoyment, formatPoints(snapshot.enjoyment));
     setText(el.attendees, `${snapshot.attendees.length}/${venue.capacity}`);
 
+    // A banner over the Venue the first time Severity passes each near miss warning in a Set.
+    const nearMiss = phase === "Running" ? nearMissFor(snapshot.totalSeverity, venue.maxSeverity) : null;
+    if (phase !== "Running") {
+      if (phase === "Planning") nearMissShown = 0;
+      if (!el.alert.hidden) hideAlert();
+    } else if (nearMiss && nearMiss.percent > nearMissShown) {
+      nearMissShown = nearMiss.percent;
+      clearTimeout(alertTimer);
+      el.alert.innerHTML = `<strong>${nearMiss.title}</strong><span>${nearMiss.detail}</span>`;
+      el.alert.hidden = false;
+      alertTimer = setTimeout(hideAlert, NEAR_MISS_SHOWN_MS);
+    }
+
     if (panelPhase === phase) return;
     panelPhase = phase;
     keepFocusInTray();
     el.panel.hidden = !ended;
     if (phase === "Shutdown") el.panel.innerHTML = shutdownCard();
-    else if (snapshot.score) el.panel.innerHTML = scoreCard(snapshot.score, venue);
+    else if (snapshot.score) el.panel.innerHTML = scoreCard(snapshot.score, venue, snapshot.totalSeverity);
     else el.panel.innerHTML = "";
   };
 
@@ -186,10 +214,12 @@ function shutdownCard(): string {
   return `<div class="card lost"><h2>Shutdown</h2><p>The Crushes reached maximum Severity, so the Gig was closed early.</p></div>`;
 }
 
-/** A completed Gig's Score, large, with its breakdown and the total. */
-function scoreCard(score: ScoreSnapshot, venue: VenueConfiguration): string {
+/** A completed Gig's Score, large, with its breakdown and the total, and a near miss line if it came close. */
+function scoreCard(score: ScoreSnapshot, venue: VenueConfiguration, totalSeverity: number): string {
   const lines = scoreLines(score, venue.maxSeverity)
     .map(({ label, points, penalty }) => `<dt>${label}</dt><dd${penalty ? ' class="less"' : ""}>${points}</dd>`)
     .join("");
-  return `<div class="card"><h2>Gig complete</h2><div class="score">${formatPoints(score.total)}</div><dl>${lines}<dt class="total">Score</dt><dd class="total">${formatPoints(score.total)}</dd></dl></div>`;
+  const nearMiss = nearMissSurvived(totalSeverity, venue.maxSeverity);
+  const tag = nearMiss ? `<p class="near-miss">${nearMiss}</p>` : "";
+  return `<div class="card"><h2>Gig complete</h2>${tag}<div class="score">${formatPoints(score.total)}</div><dl>${lines}<dt class="total">Score</dt><dd class="total">${formatPoints(score.total)}</dd></dl></div>`;
 }
