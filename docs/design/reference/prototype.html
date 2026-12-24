@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gig Planner pixel club</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<div id="app">
+<header><h1 id="title">Plan the Floor</h1><div id="time">Set 1:30</div></header>
+<main id="venue"><canvas id="canvas" role="img" aria-label="The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom"></canvas><div id="panel" role="status" hidden></div></main>
+<section id="tray">
+<div id="planning" style="display:contents"><div class="row"><div class="big" id="left"></div><div class="slots" id="slots" aria-hidden="true"></div></div><p id="hint" role="status"></p></div>
+<div id="running" hidden><div class="row"><div class="big" id="severity"></div><div>Shutdown at 100%</div></div><div class="bar" id="bar" aria-hidden="true" style="margin:6px 0 10px"></div><div class="pair"><div class="stat"><b id="enjoyment"></b>Enjoyment</div><div class="stat"><b id="attendees"></b>Attendees in</div></div></div>
+<button class="primary" id="open" type="button">Open Doors</button>
+<button id="heat" type="button" hidden>Hide heat</button>
+<div class="pair" id="again" hidden><button class="primary half" id="retry" type="button">Retry<small>Keep Barriers</small></button><button class="half" id="reset" type="button">Reset<small>Clear Barriers</small></button></div>
+</section>
+</div>
+<script>/*JS*/</script>
+</body>
+</html>
