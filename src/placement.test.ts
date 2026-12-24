@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createGig, type Cell } from "./gig";
-import { createPlacementInput } from "./placement";
+import { createPlacementInput, cursorStart, moveCursor } from "./placement";
 import { clubVenue } from "./venues";
 
 const cell = (column: number, row: number): Cell => ({ column, row });
@@ -102,5 +102,35 @@ describe("placing Barriers by press, slide and release", () => {
     while (gig.snapshot().phase === "Running") gig.step(1);
     gig.reset();
     expect(input.ghostFor(gig.snapshot())?.kind).toBe("place");
+  });
+});
+
+describe("the keyboard's aim", () => {
+  it("starts in the middle of the Floor", () => {
+    expect(cursorStart(clubVenue)).toEqual(cell(12, 15));
+  });
+
+  it("moves one cell with the arrow keys and stays on the Floor", () => {
+    expect(moveCursor(cell(12, 15), "ArrowLeft", clubVenue)).toEqual(cell(11, 15));
+    expect(moveCursor(cell(12, 15), "ArrowRight", clubVenue)).toEqual(cell(13, 15));
+    expect(moveCursor(cell(12, 15), "ArrowUp", clubVenue)).toEqual(cell(12, 14));
+    expect(moveCursor(cell(12, 15), "ArrowDown", clubVenue)).toEqual(cell(12, 16));
+    expect(moveCursor(cell(0, 0), "ArrowLeft", clubVenue)).toEqual(cell(0, 0));
+    expect(moveCursor(cell(23, 29), "ArrowDown", clubVenue)).toEqual(cell(23, 29));
+  });
+
+  it("ignores other keys", () => {
+    expect(moveCursor(cell(12, 15), "d", clubVenue)).toBeNull();
+  });
+
+  it("places with a press and release where it aims, as Enter does", () => {
+    const { gig, input } = setup();
+    const aim = moveCursor(cursorStart(clubVenue), "ArrowDown", clubVenue);
+    input.move(aim);
+    expect(input.ghostFor(gig.snapshot())?.kind).toBe("place");
+    input.press(aim);
+    input.release(aim, true);
+    expect(gig.snapshot().barriers[0]?.cells).toContainEqual(cell(12, 16));
+    expect(input.ghostFor(gig.snapshot())?.kind).toBe("remove");
   });
 });

@@ -1,10 +1,18 @@
 /**
  * Placing Barriers by press, slide and release. Pressing on the Floor shows a ghost of
  * what letting go would do, sliding moves it, and letting go places or removes a
- * Barrier. Sliding off the Floor cancels the press. It turns pointer gestures into
+ * Barrier. Sliding off the Floor cancels the press. From the keyboard, the arrow keys
+ * move the ghost and Enter or Space does what it shows. It turns gestures and keys into
  * planning calls and holds no game rules: the Gig decides what is allowed.
  */
-import { barrierCellsAt, type BarrierSnapshot, type Cell, type Gig, type GigSnapshot } from "./gig";
+import {
+  barrierCellsAt,
+  type BarrierSnapshot,
+  type Cell,
+  type Gig,
+  type GigSnapshot,
+  type VenueConfiguration,
+} from "./gig";
 import { REFUSAL_MESSAGES } from "./format";
 
 /** What letting go on a cell would do, shown during the Planning Phase. */
@@ -39,6 +47,32 @@ export function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnaps
   return snapshot.barriers.find((barrier) =>
     barrier.cells.some((covered) => covered.column === cell.column && covered.row === cell.row),
   );
+}
+
+/** The keys that move the keyboard's aim, as steps in columns and rows. */
+const CURSOR_STEPS: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
+/**
+ * Where the keyboard's aim goes when a key is pressed: one cell in the arrow's
+ * direction, staying on the Floor. Null for any other key.
+ */
+export function moveCursor(cell: Cell, key: string, venue: VenueConfiguration): Cell | null {
+  const step = CURSOR_STEPS[key];
+  if (!step) return null;
+  return {
+    column: Math.max(0, Math.min(venue.floor.columns - 1, cell.column + step[0])),
+    row: Math.max(0, Math.min(venue.floor.rows - 1, cell.row + step[1])),
+  };
+}
+
+/** Where the keyboard's aim starts: the middle of the Floor's front half, where Barriers usually go. */
+export function cursorStart(venue: VenueConfiguration): Cell {
+  return { column: Math.floor(venue.floor.columns / 2), row: Math.floor(venue.floor.rows / 2) };
 }
 
 const sameCell = (a: Cell | null, b: Cell | null): boolean =>

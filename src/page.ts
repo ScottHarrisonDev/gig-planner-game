@@ -68,6 +68,24 @@ export function createPage(venue: VenueConfiguration): Page {
   el.bar.innerHTML = "<i></i>".repeat(SEVERITY_BLOCKS);
   const blocks = [...el.bar.children];
 
+  // When the focused button is hidden as the Phase changes (Open Doors, Hide heat), focus
+  // would fall back to the page; hand it to the tray's next button instead.
+  let trayHadFocus = false;
+  el.tray.addEventListener("focusin", () => {
+    trayHadFocus = true;
+  });
+  el.tray.addEventListener("focusout", (event) => {
+    if (event.relatedTarget) trayHadFocus = false;
+  });
+  const keepFocusInTray = (): void => {
+    const active = document.activeElement;
+    // The browser may not yet have moved focus off a button that was just hidden.
+    const lost = !active || active === document.body || (active instanceof HTMLElement && active.offsetParent === null);
+    if (!trayHadFocus || !lost) return;
+    const next = [...el.tray.querySelectorAll("button")].find((button) => button.offsetParent !== null);
+    next?.focus();
+  };
+
   /** The Phase the result card was last drawn for, so it is built once per Gig end. */
   let panelPhase: Phase | null = null;
   let lastCanvas: { width: number; height: number } | null = null;
@@ -118,6 +136,7 @@ export function createPage(venue: VenueConfiguration): Page {
 
     if (panelPhase === phase) return;
     panelPhase = phase;
+    keepFocusInTray();
     el.panel.hidden = !ended;
     if (phase === "Shutdown") el.panel.innerHTML = shutdownCard();
     else if (snapshot.score) el.panel.innerHTML = scoreCard(snapshot.score, venue);

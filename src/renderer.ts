@@ -1,7 +1,7 @@
 import p5 from "p5";
 import type { Cell, Gig, VenueConfiguration } from "./gig";
 import type { Page } from "./page";
-import { createPlacementInput } from "./placement";
+import { createPlacementInput, cursorStart, moveCursor } from "./placement";
 import { artSize, cellAtPoint, createPixelClub } from "./pixel-club-art";
 
 /** The Gig always advances by this fixed timestep, however fast the browser draws. */
@@ -35,6 +35,8 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
     const size = artSize(venue);
     const drawClub = createPixelClub(venue);
     const input = createPlacementInput(gig);
+    /** Read each frame, so a change in the system setting takes effect at once. */
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let accumulator = 0;
 
     p.setup = () => {
@@ -42,10 +44,13 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       p.pixelDensity(1);
       p.noSmooth();
       const element: HTMLCanvasElement = canvas.elt;
-      element.setAttribute("role", "img");
+      // The canvas takes keys for placing Barriers, so screen readers pass them through.
+      element.setAttribute("role", "application");
+      element.tabIndex = 0;
       element.setAttribute(
         "aria-label",
-        "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom",
+        "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom. " +
+          "While planning, use the arrow keys to choose a cell and Enter to place or remove a Barrier.",
       );
       const cellUnder = (event: PointerEvent): Cell | null =>
         cellAtPoint({ x: event.clientX, y: event.clientY }, element.getBoundingClientRect(), venue);
@@ -66,6 +71,28 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
         // A captured pointer leaves only once let go; a hovering mouse takes its ghost with it.
         if (!element.hasPointerCapture(event.pointerId)) input.cancel();
       });
+
+      // From the keyboard, the arrow keys move the ghost and Enter or Space does what it shows.
+      let cursor = cursorStart(venue);
+      element.addEventListener("focus", () => {
+        if (element.matches(":focus-visible")) input.move(cursor);
+      });
+      element.addEventListener("blur", () => input.cancel());
+      element.addEventListener("keydown", (event) => {
+        if (gig.snapshot().phase !== "Planning") return;
+        const moved = moveCursor(cursor, event.key, venue);
+        if (moved) {
+          cursor = moved;
+          input.move(cursor);
+        } else if (event.key === "Enter" || event.key === " ") {
+          input.press(cursor);
+          input.release(cursor, true);
+        } else {
+          return;
+        }
+        // Keep arrows and Space from scrolling or pressing anything else.
+        event.preventDefault();
+      });
       page.fit(size);
     };
 
@@ -80,7 +107,7 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       if (snapshot.phase !== "Planning") input.clearRefusal();
       drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, {
         time: p.millis() / 1000,
-        still: false,
+        still: reducedMotion.matches,
         showHeat,
         ghost: input.ghostFor(snapshot),
       });

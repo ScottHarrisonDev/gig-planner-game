@@ -90,6 +90,15 @@ h1 {
   touch-action: none;
 }
 
+#venue canvas:focus {
+  outline: none;
+}
+
+#venue canvas:focus-visible {
+  outline: 4px solid var(--cyan);
+  outline-offset: -4px;
+}
+
 #tray {
   height: var(--tray-height);
   flex: none;
