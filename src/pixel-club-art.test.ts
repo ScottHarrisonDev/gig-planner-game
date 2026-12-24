@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { artSize, cellAtPoint } from "./pixel-club-art";
+import { createGig } from "./gig";
+import { artSize, attendeeVariant, cellAtPoint, VARIANTS } from "./pixel-club-art";
 import { clubVenue } from "./venues";
 
 describe("artSize", () => {
@@ -30,5 +31,29 @@ describe("cellAtPoint", () => {
     expect(cellAtPoint(point(-1, 100), box, clubVenue)).toBeNull();
     expect(cellAtPoint(point(192, 100), box, clubVenue)).toBeNull();
     expect(cellAtPoint(point(50, 252), box, clubVenue)).toBeNull();
+  });
+});
+
+describe("attendeeVariant", () => {
+  it("gives each Attendee the same look on every Retry with the same seed", () => {
+    const gig = createGig(clubVenue, 7);
+    const looks = (): Map<string, number> => {
+      gig.openDoors();
+      for (let i = 0; i < 300; i++) gig.step(1 / 60);
+      // Attendees are told apart by where they are after the same steps of the same Crowd.
+      const seen = new Map(
+        gig.snapshot().attendees.map(({ id, position }) => [`${position.x},${position.y}`, attendeeVariant(id)]),
+      );
+      while (gig.snapshot().phase === "Running") gig.step(1);
+      gig.retry();
+      return seen;
+    };
+    const first = looks();
+    expect(first.size).toBeGreaterThan(0);
+    expect(looks()).toEqual(first);
+  });
+
+  it("uses all the variants", () => {
+    expect(new Set(Array.from({ length: 500 }, (_, id) => attendeeVariant(id))).size).toBe(VARIANTS);
   });
 });

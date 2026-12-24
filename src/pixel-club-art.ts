@@ -82,6 +82,33 @@ export function drawSprite(ctx: Ctx, sprite: Sprite, colours: Colours, x: number
   });
 }
 
+/** Attendees, seen from above and slightly behind. O outline, H hair, S skin, T top, W print, P legs. */
+const WALK_A: Sprite = [".OOOOOO.", ".OHHHHO.", "OOSSSSOO", "OTTTTTTO", "OSTTTTSO", ".OPOOPO."];
+const WALK_B: Sprite = [".OOOOOO.", ".OHHHHO.", "OOSSSSOO", "OTTTTTTO", "OSTTTTSO", ".OOPPOO."];
+const DANCE: Sprite = ["OOOOOOOO", "OSHHHHSO", "OTSSSSTO", "OTTTTTTO", ".OTTTTO.", ".OPOOPO."];
+const LONG_A: Sprite = [".OOOOOO.", ".OHHHHO.", "OHSSSSHO", "OHTTTTHO", "OSTTTTSO", ".OPOOPO."];
+const LONG_B: Sprite = [".OOOOOO.", ".OHHHHO.", "OHSSSSHO", "OHTTTTHO", "OSTTTTSO", ".OOPPOO."];
+const CAP_A: Sprite = [".OOOOOOO", ".OHHHHHO", "OOSSSSOO", "OTTWWTTO", "OSTTTTSO", ".OPOOPO."];
+const CAP_B: Sprite = [".OOOOOOO", ".OHHHHHO", "OOSSSSOO", "OTTWWTTO", "OSTTTTSO", ".OOPPOO."];
+
+/** Each look is [walking, walking, dancing]. */
+export const ATTENDEE_LOOKS: readonly (readonly [Sprite, Sprite, Sprite])[] = [
+  [WALK_A, WALK_B, DANCE],
+  [LONG_A, LONG_B, DANCE],
+  [CAP_A, CAP_B, DANCE],
+];
+export const SKINS = ["#f0c39c", "#c57f58", "#8a5535", "#e0a078"] as const;
+export const HAIRS = ["#5a3624", "#e8c25a", "#b5462c", "#3a2a4a", "#8a5a34", "#d8d2ea", "#4a2f22"] as const;
+export const TOPS = ["#4a5fb8", "#6a4fa8", "#2f7f86", "#7a6ac0", "#d8d2ea", "#35598f", "#8d3f7c"] as const;
+/** Different people in the atlas; an Attendee's `id` picks one. */
+export const VARIANTS = 48;
+/** Which of the `VARIANTS` an Attendee looks like: the same for the same Attendee on every Retry. */
+export function attendeeVariant(id: number): number {
+  return id % VARIANTS;
+}
+export const ATTENDEE_WIDTH = 8;
+export const ATTENDEE_HEIGHT = 6;
+
 export const DRUMMER: Sprite = ["..CC......CC..", ".CCCC....CCCC.", "..CC.HHHH.CC..", ".....SSSS.....", ".WWW.TTTT.WWW.", ".WWWTTTTTTWWW.", "...WWWWWWWW...", "...WMMMMMMW...", "...WMMMMMMW...", "....WWWWWW...."];
 export const GUITARIST: Sprite = ["...HHHH...", "..HHHHHH..", "...SSSS...", "..TTTTTT..", ".STTTTTTS.", ".STGGTTSS.", ".GGGGNNNN.", "..GGPP....", "...PPPP...", "...P..P..."];
 export const SINGER: Sprite = ["...HHHH.....", "..HHHHHH.M..", "...SSSS.MM..", "..TTTTTTS...", ".STTTTTT....", ".S.TTTT.....", "...PPPP.....", "...P..P....."];
@@ -186,6 +213,21 @@ export function createPixelClub(venue: VenueConfiguration) {
   };
   const litVenue = venueLayer(true);
 
+  // --- Every Attendee variant in every pose, so a frame is one drawImage per Attendee.
+  const atlas = layer(ATTENDEE_WIDTH * VARIANTS, ATTENDEE_HEIGHT * 3);
+  for (let v = 0; v < VARIANTS; v++) {
+    const look = ATTENDEE_LOOKS[[0, 1, 0, 2, 1][v % 5] ?? 0]!;
+    const colours = {
+      O: PALETTE.outline,
+      H: HAIRS[(v * 3) % HAIRS.length]!,
+      S: SKINS[(v * 7 + Math.floor(v / 4)) % SKINS.length]!,
+      T: TOPS[(v * 5 + 1) % TOPS.length]!,
+      W: PALETTE.outline,
+      P: "#4a3a63",
+    };
+    look.forEach((pose, i) => drawSprite(atlas.ctx, pose, colours, v * ATTENDEE_WIDTH, i * ATTENDEE_HEIGHT));
+  }
+
   const drawAct = (ctx: Ctx, time: number, playing: boolean): void => {
     const bob = (offset: number): number => (playing && Math.floor(time * 4 + offset) % 2 ? 1 : 0);
     const middle = stage.x + stage.w / 2;
@@ -245,12 +287,32 @@ export function createPixelClub(venue: VenueConfiguration) {
     ctx.drawImage(litVenue, 0, 0);
     drawAct(ctx, time, playing);
     drawFootlights(ctx, time, playing);
-    // Barriers are drawn from the back (Stage) to the front, so nearer ones overlap.
-    const barriers = [...snapshot.barriers].sort((a, b) => (a.cells[0]?.row ?? 0) - (b.cells[0]?.row ?? 0));
-    for (const { cells } of barriers) {
+    // Barriers and Attendees are drawn from the back (Stage) to the front, so nearer ones overlap.
+    const items: { y: number; draw: () => void }[] = [];
+    for (const { cells } of snapshot.barriers) {
       const first = cells[0];
-      if (first) drawBarrier(ctx, first.column * CELL, RIG_HEIGHT + first.row * CELL, cells.length * CELL);
+      if (!first) continue;
+      // A Barrier's rail sits near the top of its cell and its shadow at the bottom, so it is ordered by its foot.
+      items.push({ y: first.row + 0.8, draw: () => drawBarrier(ctx, first.column * CELL, RIG_HEIGHT + first.row * CELL, cells.length * CELL) });
     }
+    for (const { id, position, settled } of snapshot.attendees) {
+      // Walking changes legs 5 times a second; Settled Attendees hop 3 times a second, each to their own beat.
+      const beat = playing ? Math.floor(time * (settled ? 3 : 5) + id * 0.618) % 2 : 0;
+      // Every third Settled Attendee has their arms up on the beat; the rest just hop.
+      const pose = settled ? (id % 3 === 0 && beat ? 2 : 0) : beat;
+      const hop = settled ? beat : 0;
+      items.push({
+        y: position.y,
+        draw: () =>
+          ctx.drawImage(
+            atlas.canvas,
+            attendeeVariant(id) * ATTENDEE_WIDTH, pose * ATTENDEE_HEIGHT, ATTENDEE_WIDTH, ATTENDEE_HEIGHT,
+            Math.round(position.x * CELL) - ATTENDEE_WIDTH / 2, RIG_HEIGHT + Math.round(position.y * CELL) - ATTENDEE_HEIGHT / 2 - hop, ATTENDEE_WIDTH, ATTENDEE_HEIGHT,
+          ),
+      });
+    }
+    items.sort((a, b) => a.y - b.y);
+    for (const item of items) item.draw();
     if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
   };
 }
