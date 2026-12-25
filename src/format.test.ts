@@ -8,6 +8,8 @@ import {
   nearMissFor,
   nearMissSurvived,
   planningHint,
+  refusalMessage,
+  securityHint,
   scoreLines,
   severityBlocksLit,
   severityPercent,
@@ -75,9 +77,25 @@ describe("nearMissSurvived", () => {
 
 describe("planningHint", () => {
   it("names the chosen tool", () => {
-    expect(planningHint("barrier")).toBe("Tap the Floor to place a Barrier. Tap anything placed to remove it.");
-    expect(planningHint("smallBarrier")).toBe("Tap the Floor to place a Small Barrier. Tap anything placed to remove it.");
-    expect(planningHint("security")).toBe("Tap the Floor to place Security. They calm everyone inside their ring.");
+    expect(planningHint("barrier")).toBe("Tap to place a Barrier, or to remove one. Money kept buys Security later.");
+    expect(planningHint("smallBarrier")).toBe("Tap to place a Small Barrier, or to remove one. Money kept buys Security later.");
+  });
+});
+
+describe("securityHint", () => {
+  it("offers Security at their price while the money left covers them", () => {
+    expect(securityHint(1000, 300)).toBe("Crush forming? Tap it to send in Security for $300. $1,000 left.");
+    expect(securityHint(300, 300)).toBe("Crush forming? Tap it to send in Security for $300. $300 left.");
+    expect(securityHint(100, 300)).toBe("$100 left: not enough for more Security.");
+  });
+});
+
+describe("refusalMessage", () => {
+  it("words a refusal for Security during the Set apart from one for a Barrier", () => {
+    expect(refusalMessage("over-budget", false)).toBe("Not enough money left: remove something to free some up.");
+    expect(refusalMessage("over-budget", true)).toBe("Not enough money left for more Security.");
+    expect(refusalMessage("cell-occupied", true)).toBe("Security can't stand on a Barrier, other Security or the Entrance.");
+    expect(refusalMessage("not-planning", true)).toBe("The doors are open: the layout is locked.");
   });
 });
 

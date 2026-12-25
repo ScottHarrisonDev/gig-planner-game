@@ -15,6 +15,7 @@ import {
   PHASE_TITLES,
   planningHint,
   scoreLines,
+  securityHint,
   SEVERITY_BLOCKS,
   SEVERITY_CRITICAL_PERCENT,
   severityBlocksLit,
@@ -41,7 +42,7 @@ const NEAR_MISS_SHOWN_MS = 2600;
 export interface Page {
   /** The box the Venue's canvas goes in; result cards lie over it. */
   readonly venue: HTMLElement;
-  /** Shows a snapshot and the chosen tool, with the refusal to show in place of the hint ("" for none). */
+  /** Shows a snapshot and the chosen tool, with the refusal to show in place of the hint ("" for none): planning's, or Security's during the Set. */
   update(snapshot: GigSnapshot, refusal: string, tool: Placeable): void;
   /** Calls `handler` with the tool whenever the player picks one in the tray. */
   onChooseTool(handler: (tool: Placeable) => void): void;
@@ -73,6 +74,7 @@ export function createPage(venue: VenueConfiguration): Page {
     budgetBar: element("budget-bar", HTMLElement),
     tools: element("tools", HTMLElement),
     hint: element("hint", HTMLElement),
+    securityHint: element("security-hint", HTMLElement),
     severity: element("severity", HTMLElement),
     bar: element("bar", HTMLElement),
     enjoyment: element("enjoyment", HTMLElement),
@@ -167,8 +169,12 @@ export function createPage(venue: VenueConfiguration): Page {
       const checked = String(button.dataset.tool === tool);
       if (button.getAttribute("aria-checked") !== checked) button.setAttribute("aria-checked", checked);
     }
-    setText(el.hint, refusal || planningHint(tool));
-    el.hint.classList.toggle("error", refusal !== "");
+    setText(el.hint, (planning && refusal) || planningHint(tool));
+    el.hint.classList.toggle("error", planning && refusal !== "");
+    const running = phase === "Running";
+    setText(el.securityHint, (running && refusal) || securityHint(snapshot.budgetRemaining, venue.prices.security));
+    el.securityHint.classList.toggle("error", running && refusal !== "");
+    el.securityHint.hidden = !running;
 
     const percent = severityPercent(snapshot.totalSeverity, venue.maxSeverity);
     setText(el.severity, `Severity ${percent}%`);

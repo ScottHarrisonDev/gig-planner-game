@@ -169,24 +169,26 @@ export interface Prices {
   readonly barrier: number;
   /** A Small Barrier, one cell. */
   readonly smallBarrier: number;
-  /** Security, stationed on one cell. */
+  /** Security, deployed to one cell during the Set. */
   readonly security: number;
 }
 
 /**
- * Security stand on one Floor cell and calm the Crowd around them: every Attendee whose
- * centre is within `radius` cells of the middle of that cell. Calmed Attendees push with
- * only `pushShare` of their usual strength, and with `settleBlocked`, one who is blocked
- * Settles at once instead of losing patience and pushing on. Security never block anyone's
- * way and never absorb push.
+ * Security are deployed during the Set to one Floor cell, and `arrivalDelay` seconds later
+ * reach it and start calming the Crowd around them: every Attendee whose centre is within
+ * `radius` cells of the middle of that cell. Calmed Attendees push with only `pushShare` of
+ * their usual strength, and with `settleBlocked`, one who is blocked Settles at once instead
+ * of losing patience and pushing on. Security never block anyone's way and never absorb push.
  */
 export interface SecurityConfiguration {
   readonly radius: number;
   readonly pushShare: number;
   readonly settleBlocked: boolean;
+  /** Seconds from being deployed until Security reach their cell and start calming: 0 if left out. */
+  readonly arrivalDelay?: number;
 }
 
-/** Something the player can place during the Planning Phase, named as in `Prices`. */
+/** Something the player can buy, named as in `Prices`: Barriers in the Planning Phase, Security during the Set. */
 export type Placeable = keyof Prices;
 
 /** A Barrier three cells wide, or a Small Barrier of one cell. */
@@ -297,6 +299,14 @@ export interface AttendeeSnapshot {
   readonly enjoyment: number;
 }
 
+/** Security deployed during the Set. */
+export interface SecuritySnapshot {
+  /** The Floor cell they were deployed to. */
+  readonly cell: Cell;
+  /** Seconds until they reach the cell and start calming the Crowd: 0 once they are on duty. */
+  readonly arrivesIn: number;
+}
+
 export interface CrushSnapshot {
   /**
    * Stable identifier: a Crush keeps it from step to step while it grows, shrinks or
@@ -353,10 +363,10 @@ export type PlanningRefusal =
   | "out-of-bounds"
   /** There is no Barrier on the cell to remove. */
   | "no-barrier"
-  /** There is no Security on the cell to remove. */
-  | "no-security"
   /** The doors have opened, so the Barriers are locked. */
   | "not-planning"
+  /** Security are deployed only while the Set is running. */
+  | "not-running"
   /** The Barrier would cut some cell of the Entrance off from the front of the Floor. */
   | "seals-entrance";
 
@@ -392,8 +402,8 @@ export interface GigSnapshot {
   readonly attendees: readonly AttendeeSnapshot[];
   /** Every Barrier placed, in row then column order. */
   readonly barriers: readonly BarrierSnapshot[];
-  /** The cell of every Security placed, in row then column order. */
-  readonly security: readonly Cell[];
+  /** Every Security deployed this Set, in row then column order. */
+  readonly security: readonly SecuritySnapshot[];
   /** The money still to spend from the budget, in dollars. */
   readonly budgetRemaining: number;
   /**
@@ -436,22 +446,23 @@ export interface Gig {
   canPlaceBarrier(cell: Cell, size?: BarrierSize): PlanningResult;
   /** Removes the whole Barrier covering a cell during the Planning Phase, refunding its price. */
   removeBarrier(cell: Cell): PlanningResult;
-  /** Stations Security on a Floor cell during the Planning Phase. */
-  placeSecurity(cell: Cell): PlanningResult;
-  /** What `placeSecurity` would answer for a cell, without placing anything. */
-  canPlaceSecurity(cell: Cell): PlanningResult;
-  /** Removes the Security on a cell during the Planning Phase, refunding their price. */
-  removeSecurity(cell: Cell): PlanningResult;
+  /**
+   * Deploys Security to a Floor cell while the Set is running, paying their price. They
+   * stay to the end of the Set, calming the Crowd once they reach the cell.
+   */
+  deploySecurity(cell: Cell): PlanningResult;
+  /** What `deploySecurity` would answer for a cell, without deploying anyone. */
+  canDeploySecurity(cell: Cell): PlanningResult;
   /** Ends the Planning Phase: the Entrance opens and the Set starts. */
   openDoors(): void;
   /**
    * From the end of a Gig (Shutdown or Complete), goes back to the Planning Phase with
-   * the Barrier layout kept, clearing the Crowd, Crushes, Enjoyment and Set time. Does
-   * nothing before the Gig has ended.
+   * the Barrier layout kept, clearing the Crowd, Crushes, Enjoyment, Set time and the
+   * Security deployed during it, whose price is refunded. Does nothing before the Gig has ended.
    */
   retry(): void;
   /**
-   * Like `retry`, but also clears every Barrier and Security, restoring the full budget. Does
+   * Like `retry`, but also clears every Barrier, restoring the full budget. Does
    * nothing before the Gig has ended.
    */
   reset(): void;
@@ -571,6 +582,12 @@ interface PlacedBarrier {
   readonly size: BarrierSize;
 }
 
+/** Security the player has deployed: their cell, and the Set time at which they reach it. */
+interface DeployedSecurity {
+  readonly cell: Cell;
+  readonly arrivesAt: number;
+}
+
 /** The way round one end of a Barrier: the cell beside that end, and the way there from anywhere. */
 interface WayRound {
   readonly beside: Cell;
@@ -663,8 +680,8 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   const aboveFloor: CellRegion = { column: 0, row: 0, columns: venue.floor.columns, rows: floorTop };
   /** Every Barrier placed, keyed by the `cellKey` of its centre. */
   const barriers = new Map<string, PlacedBarrier>();
-  /** The cell of every Security placed, keyed by its `cellKey`. */
-  const security = new Map<string, Cell>();
+  /** Every Security deployed this Set, keyed by the `cellKey` of their cell. */
+  const security = new Map<string, DeployedSecurity>();
   const attendees: Attendee[] = [];
   // Everything else belongs to one Set: `returnToPlanning` gives it its starting value,
   // both now and on a retry or reset, so nothing from one Set carries into the next.
@@ -741,10 +758,12 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
   let stillInCell: number[] = [];
   /**
    * Whether Security calm each cell, indexed by `cellIndex`: whether its middle is within
-   * their radius. Worked out when the doors open; an Attendee counts as calmed by the cell
-   * they stand in.
+   * the radius of any who have reached their cell. Worked out again whenever more arrive
+   * (see `calmingCount`); an Attendee counts as calmed by the cell they stand in.
    */
   let calmedCell!: boolean[];
+  /** How many Security `calmedCell` was worked out for. */
+  let calmingCount = 0;
   /** Who stands where, so that checks between nearby Attendees only look at those nearby. */
   let crowd!: CrowdGrid;
 
@@ -770,7 +789,9 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     waysToSpots = new Map();
     crowd = createCrowdGrid(venue.floor.columns, venue.floor.rows);
     stillInCell = [];
+    security.clear();
     calmedCell = [];
+    calmingCount = 0;
   }
   returnToPlanning();
 
@@ -1036,6 +1057,29 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
           (venue.security?.settleBlocked && isCalmed(attendee))
         ) {
           attendee.settled = true;
+        }
+      }
+    }
+  }
+
+  /** Security who have reached their cell by now. */
+  function securityOnDuty(): DeployedSecurity[] {
+    return [...security.values()].filter(({ arrivesAt }) => arrivesAt <= setElapsed + TIME_EPSILON);
+  }
+
+  /** Works out `calmedCell` again if more Security have reached their cell since it last was. */
+  function updateCalmedCells(): void {
+    const onDuty = securityOnDuty();
+    if (onDuty.length === calmingCount) return;
+    calmingCount = onDuty.length;
+    calmedCell = [];
+    const radius = venue.security?.radius ?? 0;
+    for (const { cell: post } of onDuty) {
+      const middle = cellCentre(post);
+      for (let row = 0; row < venue.floor.rows; row++) {
+        for (let column = 0; column < venue.floor.columns; column++) {
+          const cell = { column, row };
+          if (distanceBetween(cellCentre(cell), middle) <= radius + TIME_EPSILON) calmedCell[cellIndex(cell)] = true;
         }
       }
     }
@@ -1822,18 +1866,23 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     );
   }
 
-  /** Whether Security could be stationed on a cell, and if not, why not. */
-  function checkSecurityPlacement(cell: Cell): PlanningResult {
-    if (phase !== "Planning") return refused("not-planning");
+  /** Whether Security could be deployed to a cell, and if not, why not. */
+  function checkSecurityDeployment(cell: Cell): PlanningResult {
+    if (phase !== "Running") return refused("not-running");
     if (!isFloorCell(cell)) return refused("out-of-bounds");
     if (isTaken(cell)) return refused("cell-occupied");
     if (venue.prices.security > budgetRemaining()) return refused("over-budget");
     return { accepted: true };
   }
 
-  /** Every Security's cell in row then column order. */
-  function securityCells(): Cell[] {
-    return [...security.values()].sort((a, b) => a.row - b.row || a.column - b.column);
+  /** Every Security deployed, in row then column order of their cells. */
+  function securitySnapshots(): SecuritySnapshot[] {
+    return [...security.values()]
+      .sort((a, b) => a.cell.row - b.cell.row || a.cell.column - b.cell.column)
+      .map(({ cell, arrivesAt }) => ({
+        cell: { column: cell.column, row: cell.row },
+        arrivesIn: Math.max(0, arrivesAt - setElapsed),
+      }));
   }
 
   /** Whether a Barrier of a size could be placed centred on a cell, and if not, why not. */
@@ -1868,34 +1917,21 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       return { accepted: true };
     },
 
-    placeSecurity(cell) {
-      const result = checkSecurityPlacement(cell);
-      if (result.accepted) security.set(cellKey(cell), { column: cell.column, row: cell.row });
+    deploySecurity(cell) {
+      const result = checkSecurityDeployment(cell);
+      if (result.accepted) {
+        const arrivesAt = setElapsed + (venue.security?.arrivalDelay ?? 0);
+        security.set(cellKey(cell), { cell: { column: cell.column, row: cell.row }, arrivesAt });
+        updateCalmedCells();
+      }
       return result;
     },
 
-    canPlaceSecurity: checkSecurityPlacement,
-
-    removeSecurity(cell) {
-      if (phase !== "Planning") return refused("not-planning");
-      if (!security.delete(cellKey(cell))) return refused("no-security");
-      return { accepted: true };
-    },
+    canDeploySecurity: checkSecurityDeployment,
 
     openDoors() {
       if (phase !== "Planning") return;
       phase = "Running";
-      calmedCell = [];
-      const radius = venue.security?.radius ?? 0;
-      for (const post of security.values()) {
-        const middle = cellCentre(post);
-        for (let row = 0; row < venue.floor.rows; row++) {
-          for (let column = 0; column < venue.floor.columns; column++) {
-            const cell = { column, row };
-            if (distanceBetween(cellCentre(cell), middle) <= radius + TIME_EPSILON) calmedCell[cellIndex(cell)] = true;
-          }
-        }
-      }
       const placed = placedBarriers();
       barrierRegions = placed.map(({ centre, size }) => barrierRegionAt(centre, size));
       pushAbsorbers = [venue.stage, ...barrierRegions];
@@ -1933,7 +1969,6 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
     reset() {
       if (!hasEnded(phase)) return;
       barriers.clear();
-      security.clear();
       returnToPlanning();
     },
 
@@ -1943,6 +1978,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
       // Only simulate the part of this step that falls inside the Set.
       const simulated = Math.min(dt, venue.setLength - setElapsed);
       setElapsed += simulated;
+      updateCalmedCells();
       countStillInCells();
       chooseSpots();
       chooseWaysRoundBarriers();
@@ -1968,7 +2004,7 @@ export function createGig(venue: VenueConfiguration, seed: number): Gig {
         setElapsed,
         setRemaining: venue.setLength - setElapsed,
         barriers: placedBarriers().map(({ centre, size }) => ({ cells: barrierCellsAt(centre, size), size })),
-        security: securityCells(),
+        security: securitySnapshots(),
         budgetRemaining: budgetRemaining(),
         density: measureDensity(),
         attendees: attendees.map(({ id, x, y, compression, eagerness, edgePreference, spot, settled, enjoyment }) => ({

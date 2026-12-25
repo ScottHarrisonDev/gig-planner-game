@@ -231,3 +231,33 @@ Conclusions:
 
 - One Security alone is a weak buy; three across the front survive, and keep the Crowd at the front, so they earn the most Enjoyment of any safe layout but with more spread across seeds (up to a third of the limit). Barriers far back are cheaper and steadier but hold people back. That is the intended trade-off.
 - Security work only through push and Settling, so they never become a surface to be crushed against, the problem that made Barriers in the Crowd harmful (see "Why Barriers don't help").
+
+## Follow-up: Security sent in during the Set (2026-12-25, ADR-0007)
+
+Security can no longer be placed while planning. They are bought during the Set and reach their cell after an arrival delay. This was tuned with a throwaway harness that plays as a reactive player. Every 0.25s of the Set it finds the densest cell not already inside a ring. Once that cell has been at or over a "spotting" level for a reaction time, it deploys Security there or on a free neighbouring cell, while the money lasts. "Spot 0.8" means the player acts once Density reaches 80% of the threshold (watching the heat build); "spot 1" means only once it is over the threshold. Step 1/60, `maxSeverity` set very high, seeds 1–4, Budget $1,000. Figures are total Severity; the club Venue Shuts Down at 30. Crushes start at about 30–45s and, unchecked, reach a Shutdown within 5–10s, so reaction speed matters.
+
+Layouts: B3r8 and B3r5 are 3 Barriers across rows 8 and 5; L6r10 is the line of 6 across row 10; R10 as in the #32 section; B4r9 is `{3,9} {9,9} {15,9} {21,9}`.
+
+| Price, ring, arrival, spot, reaction | empty (3–5 Security) | B3r8 | B3r5 | L6r10 |
+|---|---|---|---|---|
+| No Security (Barriers only) | 104–207 | 48–197 | 9–84 | 1.4–106 |
+| $300, 3, 0s, spot 1, 1s (old values) | 30–239 | 41–136 | 8.5–85 | 1.4–88 |
+| $300, 3, 0s, spot 0.8, 1s | 28–163 | 24–137 | 4.5–85 | 1–88 |
+| $200, 3, 0s, spot 0.8, 1s | 19–74 (3 of 4 survive) | 12–47 | 2.9–26 | 1–73 |
+| $200, 3, 2s, spot 0.8, 1s | 24–87 | 31–60 | 4.4–12 | 1–76 |
+| $250, 3, 2s, spot 0.8, 1s | 33–110 | 29–139 | 4.4–12 | 1–88 |
+| **$300, 3.5, 2s, spot 0.8, 1s (chosen)** | 34–141 (none survive) | 26–54 (2 of 4) | 3–37 (3 of 4) | 1–28 (all 4) |
+| $300, 3.5, 2s, spot 0.8, 2s | 50–148 | 32–56 (none) | 8.8–21 | 1.4–88 |
+| $300, 3.5, 2s, spot 1, 2s | 46–142 | 36–70 (none) | 8.8–27 | 1.4–88 |
+
+R10 needs no Security (0–0.4 either way). B4r9 stays bad (100–364 even with Security).
+
+Conclusions:
+
+- Security bought at the threshold with the old values come too late: they rarely save a Set.
+- At $200 Security make Barriers pointless. A well-played empty Floor gets through most Sets with 5 of them and earns the most Enjoyment (about 31k).
+- The chosen values never save an empty Floor: Security alone only delay the Shutdown. Combined with Barriers they turn near-misses into Completes. L6r10 ($600) plus one Security survives every seed where the Barriers alone fail seed 3. Holding back money for Security is now the alternative to a full 7-Barrier layout, and it keeps more of the Crowd at the front.
+- Reacting 2s instead of 1s loses most of the gain, so the Set rewards watching the heat.
+- The three difficulty tests that already failed before this change (see the Security section above) still fail; the difficulty tests place only Barriers, so this change doesn't affect them.
+
+After this tuning the club Venue's Budget was raised from $1,000 to $1,200. The figures above were all measured at $1,000 and haven't been re-run. At $1,200 an empty Floor can buy 4 Security instead of 3, and 6 Barriers can have 2 Security instead of 1.

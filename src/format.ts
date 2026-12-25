@@ -4,13 +4,25 @@ import type { Phase, Placeable, PlanningRefusal, ScoreSnapshot } from "./gig";
 /** What the player is told when the Gig refuses a planning call. */
 export const REFUSAL_MESSAGES: Record<PlanningRefusal, string> = {
   "over-budget": "Not enough money left: remove something to free some up.",
-  "cell-occupied": "That would overlap a Barrier, Security or the Entrance.",
+  "cell-occupied": "That would overlap a Barrier or the Entrance.",
   "out-of-bounds": "Barriers must fit on the Floor.",
   "no-barrier": "There is no Barrier there to remove.",
-  "no-security": "There is no Security there to remove.",
   "not-planning": "The doors are open: the layout is locked.",
+  "not-running": "Security can only be sent in while the Set is on.",
   "seals-entrance": "That would cut the Entrance off from the front of the Floor.",
 };
+
+/** What the player is told when the Gig refuses to deploy Security, where it differs from `REFUSAL_MESSAGES`. */
+const SECURITY_REFUSAL_MESSAGES: Partial<Record<PlanningRefusal, string>> = {
+  "over-budget": "Not enough money left for more Security.",
+  "cell-occupied": "Security can't stand on a Barrier, other Security or the Entrance.",
+  "out-of-bounds": "Security must go on the Floor.",
+};
+
+/** The message for a refused call: deploying Security during the Set, or a planning call. */
+export function refusalMessage(reason: PlanningRefusal, deployingSecurity: boolean): string {
+  return (deployingSecurity ? SECURITY_REFUSAL_MESSAGES[reason] : undefined) ?? REFUSAL_MESSAGES[reason];
+}
 
 /** What each tool is called, in the tray and in the hint. */
 export const TOOL_NAMES: Record<Placeable, string> = {
@@ -19,7 +31,7 @@ export const TOOL_NAMES: Record<Placeable, string> = {
   security: "Security",
 };
 
-/** What each tool's button in the tray says: short, to fit three across a phone. */
+/** What each tool's button in the tray says: short, to fit across a phone. */
 export const TOOL_LABELS: Record<Placeable, string> = {
   barrier: "Barrier",
   smallBarrier: "Small",
@@ -28,8 +40,13 @@ export const TOOL_LABELS: Record<Placeable, string> = {
 
 /** The tray's hint during the Planning Phase for the chosen tool, while no refusal is showing. */
 export function planningHint(tool: Placeable): string {
-  if (tool === "security") return "Tap the Floor to place Security. They calm everyone inside their ring.";
-  return `Tap the Floor to place a ${TOOL_NAMES[tool]}. Tap anything placed to remove it.`;
+  return `Tap to place a ${TOOL_NAMES[tool]}, or to remove one. Money kept buys Security later.`;
+}
+
+/** The tray's hint during the Set, while no refusal is showing: how to send in Security, and the money left for them. */
+export function securityHint(budgetRemaining: number, price: number): string {
+  if (budgetRemaining < price) return `${formatMoney(budgetRemaining)} left: not enough for more Security.`;
+  return `Crush forming? Tap it to send in Security for ${formatMoney(price)}. ${formatMoney(budgetRemaining)} left.`;
 }
 
 /** The header's title in each Phase. */

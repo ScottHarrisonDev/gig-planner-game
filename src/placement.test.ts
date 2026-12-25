@@ -28,17 +28,34 @@ describe("placing Barriers by press, slide and release", () => {
     expect(gig.snapshot().barriers).toEqual([]);
   });
 
-  it("stations Security once that tool is chosen, and removes them whatever the tool", () => {
+  it("deploys Security during the Set wherever the Floor is pressed, whatever the tool", () => {
     const { gig, input } = setup();
-    input.tool = "security";
+    gig.placeBarrier(cell(12, 15));
+    gig.openDoors();
+
     input.press(cell(12, 6));
     expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 6)], kind: "place", item: "security" });
     input.release(cell(12, 6), false);
-    expect(gig.snapshot().security).toEqual([cell(12, 6)]);
+    expect(gig.snapshot().security.map(({ cell }) => cell)).toEqual([cell(12, 6)]);
+    // A mouse resting there afterwards shows nothing over the Security now standing there.
+    input.move(cell(12, 6));
+    expect(input.ghostFor(gig.snapshot())).toBeNull();
 
-    input.tool = "barrier";
+    // A Barrier can't be removed once the doors are open, and Security can't stand on it.
+    input.press(cell(12, 15));
+    expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 15)], kind: "refused", item: "security" });
+    input.release(cell(12, 15), false);
+    expect(input.refusal).toBe("Security can't stand on a Barrier, other Security or the Entrance.");
+    expect(gig.snapshot().barriers).toHaveLength(1);
+  });
+
+  it("shows no ghost and does nothing once the Gig has ended", () => {
+    const { gig, input } = setup();
+    gig.openDoors();
+    while (gig.snapshot().phase === "Running") for (let i = 0; i < 60; i++) gig.step(1 / 10);
+
     input.press(cell(12, 6));
-    expect(input.ghostFor(gig.snapshot())).toEqual({ cells: [cell(12, 6)], kind: "remove", item: "security" });
+    expect(input.ghostFor(gig.snapshot())).toBeNull();
     input.release(cell(12, 6), false);
     expect(gig.snapshot().security).toEqual([]);
   });
@@ -141,8 +158,10 @@ describe("placing Barriers by press, slide and release", () => {
     input.press(cell(12, 15));
     input.release(cell(12, 15), true);
     gig.openDoors();
-    expect(input.ghostFor(gig.snapshot())).toBeNull();
+    // During the Set the ghost turns to Security, who can't stand on the Barrier.
+    expect(input.ghostFor(gig.snapshot())).toMatchObject({ kind: "refused", item: "security" });
     while (gig.snapshot().phase === "Running") gig.step(1);
+    expect(input.ghostFor(gig.snapshot())).toBeNull();
     gig.reset();
     expect(input.ghostFor(gig.snapshot())?.kind).toBe("place");
   });

@@ -1,10 +1,11 @@
 /**
- * Placing Barriers by press, slide and release. Pressing on the Floor shows a ghost of
- * what letting go would do, sliding moves it, and letting go places whatever tool is
- * chosen, or removes what is already there. Sliding off the Floor cancels the press. From
- * the keyboard, the arrow keys move the ghost and Enter or Space does what it shows. It
- * turns gestures and keys into planning calls and holds no game rules: the Gig decides
- * what is allowed.
+ * Placing Barriers, and deploying Security, by press, slide and release. Pressing on the
+ * Floor shows a ghost of what letting go would do, sliding moves it, and letting go does
+ * it. In the Planning Phase that places whichever Barrier tool is chosen, or removes the
+ * Barrier already there; while the Set runs it deploys Security. Sliding off the Floor
+ * cancels the press. From the keyboard, the arrow keys move the ghost and Enter or Space
+ * does what it shows. It turns gestures and keys into calls on the Gig and holds no game
+ * rules: the Gig decides what is allowed.
  */
 import {
   barrierCellsAt,
@@ -17,19 +18,19 @@ import {
   type PlanningResult,
   type VenueConfiguration,
 } from "./gig";
-import { REFUSAL_MESSAGES } from "./format";
+import { refusalMessage } from "./format";
 
-/** What letting go on a cell would do, shown during the Planning Phase. */
+/** What letting go on a cell would do, shown while planning and during the Set. */
 export interface Ghost {
-  /** The cells the ghost covers: the new Barrier's, or the whole Barrier that would go. */
+  /** The cells the ghost covers: the new Barrier's or Security's, or the whole Barrier that would go. */
   readonly cells: readonly Cell[];
   readonly kind: "place" | "refused" | "remove";
   /** What would be placed, or what is there to remove. */
   readonly item: Placeable;
 }
 
-/** Every tool, in the order the tray shows them. */
-export const TOOLS: readonly Placeable[] = ["barrier", "smallBarrier", "security"];
+/** Every tool for the Planning Phase, in the order the tray shows them. Security are deployed during the Set instead. */
+export const TOOLS: readonly Placeable[] = ["barrier", "smallBarrier"];
 
 export interface PlacementInput {
   /** A pointer pressed on the canvas, over a Floor cell or not (null). */
@@ -37,19 +38,20 @@ export interface PlacementInput {
   /** A pointer moved, pressed or not (a mouse shows the ghost on hover too). */
   move(cell: Cell | null): void;
   /**
-   * A pointer let go. Places or removes a Barrier if a press is still going on a Floor
-   * cell. A mouse keeps showing the ghost where it is; a touch does not.
+   * A pointer let go. Places or removes a Barrier while planning, or deploys Security during
+   * the Set, if a press is still going on a Floor cell. A mouse keeps showing the ghost
+   * where it is; a touch does not.
    */
   release(cell: Cell | null, keepGhost: boolean): void;
   /** The pointer left, or the browser cancelled the gesture: forget the press and the ghost. */
   cancel(): void;
-  /** Forgets any refusal, such as when the doors open. */
+  /** Forgets any refusal, such as when the doors open or the Gig ends. */
   clearRefusal(): void;
   /** What letting go would do in this snapshot, or null when there is nothing to show. */
   ghostFor(snapshot: GigSnapshot): Ghost | null;
   /** The message for the last refused call, until the next accepted one; "" for none. */
   readonly refusal: string;
-  /** What a press on open Floor places. A Barrier to start with. */
+  /** What a press on open Floor places while planning. A Barrier to start with. */
   tool: Placeable;
 }
 
@@ -68,11 +70,6 @@ export function barrierCovering(snapshot: GigSnapshot, cell: Cell): BarrierSnaps
   return snapshot.barriers.find((barrier) =>
     barrier.cells.some((covered) => covered.column === cell.column && covered.row === cell.row),
   );
-}
-
-/** Whether Security stand on a cell. */
-export function securityOn(snapshot: GigSnapshot, cell: Cell): boolean {
-  return snapshot.security.some((post) => post.column === cell.column && post.row === cell.row);
 }
 
 /** The keys that move the keyboard's aim, as steps in columns and rows. */
@@ -116,20 +113,16 @@ export function createPlacementInput(gig: Gig): PlacementInput {
   let aimedLayout = "";
   const layoutOf = (snapshot: GigSnapshot): string =>
     `${snapshot.phase} ${tool} ${snapshot.barriers.map(({ cells }) => `${cells[0]?.column},${cells[0]?.row}`).join(" ")}` +
-    ` ${snapshot.security.map(({ column, row }) => `${column},${row}`).join(" ")}`;
+    ` ${snapshot.security.map(({ cell }) => `${cell.column},${cell.row}`).join(" ")} ${snapshot.budgetRemaining}`;
 
-  /** What placing the chosen tool on a cell would do, or does when `place` is set. */
+  /** What placing the chosen Barrier tool on a cell would do, or does when `place` is set. */
   const placeTool = (cell: Cell, place: boolean): PlanningResult => {
-    if (tool === "security") return place ? gig.placeSecurity(cell) : gig.canPlaceSecurity(cell);
     const size = barrierSizeOf(tool);
     return place ? gig.placeBarrier(cell, size) : gig.canPlaceBarrier(cell, size);
   };
-  /** The cells the chosen tool would cover, placed on a cell. */
-  const toolCells = (cell: Cell): Cell[] => (tool === "security" ? [cell] : barrierCellsAt(cell, barrierSizeOf(tool)));
-  /** Removes whatever is placed on a cell, or places the chosen tool there. */
-  const placeOrRemove = (cell: Cell): PlanningResult => {
-    const snapshot = gig.snapshot();
-    if (securityOn(snapshot, cell)) return gig.removeSecurity(cell);
+  /** What letting go on a cell does: removes the Barrier there or places one while planning, deploys Security during the Set. */
+  const act = (snapshot: GigSnapshot, cell: Cell): PlanningResult => {
+    if (snapshot.phase === "Running") return gig.deploySecurity(cell);
     if (barrierCovering(snapshot, cell)) return gig.removeBarrier(cell);
     return placeTool(cell, true);
   };
@@ -143,16 +136,22 @@ export function createPlacementInput(gig: Gig): PlacementInput {
     aimedAt = cell;
     const snapshot = gig.snapshot();
     aimedLayout = layoutOf(snapshot);
-    if (!cell || snapshot.phase !== "Planning") {
+    if (!cell || (snapshot.phase !== "Planning" && snapshot.phase !== "Running")) {
       ghost = null;
       return;
     }
+    if (snapshot.phase === "Running") {
+      // Nothing to show over Security already there, so the ghost doesn't hide them.
+      const deployed = snapshot.security.some((post) => sameCell(post.cell, cell));
+      ghost = deployed
+        ? null
+        : { cells: [cell], kind: gig.canDeploySecurity(cell).accepted ? "place" : "refused", item: "security" };
+      return;
+    }
     const existing = barrierCovering(snapshot, cell);
-    ghost = securityOn(snapshot, cell)
-      ? { cells: [cell], kind: "remove", item: "security" }
-      : existing
-        ? { cells: existing.cells, kind: "remove", item: toolForBarrier(existing) }
-        : { cells: toolCells(cell), kind: placeTool(cell, false).accepted ? "place" : "refused", item: tool };
+    ghost = existing
+      ? { cells: existing.cells, kind: "remove", item: toolForBarrier(existing) }
+      : { cells: barrierCellsAt(cell, barrierSizeOf(tool)), kind: placeTool(cell, false).accepted ? "place" : "refused", item: tool };
   };
 
   return {
@@ -170,9 +169,10 @@ export function createPlacementInput(gig: Gig): PlacementInput {
       aim(cancelled ? null : cell);
     },
     release(cell, keepGhost) {
-      if (pressed && cell && gig.snapshot().phase === "Planning") {
-        const result = placeOrRemove(cell);
-        refusal = result.accepted ? "" : REFUSAL_MESSAGES[result.reason];
+      const snapshot = gig.snapshot();
+      if (pressed && cell && (snapshot.phase === "Planning" || snapshot.phase === "Running")) {
+        const result = act(snapshot, cell);
+        refusal = result.accepted ? "" : refusalMessage(result.reason, snapshot.phase === "Running");
       }
       pressed = false;
       cancelled = false;
@@ -187,9 +187,9 @@ export function createPlacementInput(gig: Gig): PlacementInput {
       refusal = "";
     },
     ghostFor(snapshot) {
-      // The ghost belongs to the Planning Phase only.
-      if (snapshot.phase !== "Planning") return null;
-      // A Retry or Reset can change the layout under a resting mouse.
+      // There is nothing to place once the Gig has ended.
+      if (snapshot.phase !== "Planning" && snapshot.phase !== "Running") return null;
+      // A Retry, a Reset or the Phase changing can change what a resting mouse would do.
       if (layoutOf(snapshot) !== aimedLayout) aim(aimedAt, true);
       return ghost;
     },

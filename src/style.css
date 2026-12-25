@@ -168,14 +168,14 @@ h1 {
   color: var(--ground);
 }
 
-#hint {
+.hint {
   margin: 0;
   min-height: 40px;
   display: flex;
   align-items: center;
 }
 
-#hint.error {
+.hint.error {
   color: var(--error);
 }
 
@@ -404,7 +404,7 @@ button.half {
     padding: 8px 16px 10px;
   }
 
-  #hint {
+  .hint {
     min-height: 38px;
     font-size: 19px;
   }

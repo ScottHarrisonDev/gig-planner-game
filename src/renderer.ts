@@ -18,7 +18,7 @@ export interface GigView {
 
 /**
  * A thin p5.js layer: it draws the Gig's snapshot into the page's Venue box, turns
- * presses on the Floor into planning calls (see `placement.ts`), and steps the Gig with a fixed-timestep
+ * presses on the Floor into placing Barriers and deploying Security (see `placement.ts`), and steps the Gig with a fixed-timestep
  * accumulator. It holds no game rules. The Venue is drawn at art-pixel size and
  * enlarged by CSS. Every frame it hands the snapshot to the page, which shows the
  * header, the tray and the results.
@@ -42,6 +42,8 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
     let canvasElement: HTMLCanvasElement | null = null;
     let shakeTransform = "";
     let accumulator = 0;
+    /** The Phase of the last frame: a refusal is forgotten when the Phase changes. */
+    let lastPhase = gig.snapshot().phase;
     page.onChooseTool((tool) => {
       input.tool = tool;
     });
@@ -59,7 +61,7 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
         "aria-label",
         "The Venue from above: the Stage at the top, the Floor, and the Entrance at the bottom. " +
           "While planning, use the arrow keys to choose a cell and Enter to place or remove a Barrier. " +
-          "Number keys choose what to place.",
+          "Number keys choose what to place. During the Set, Enter sends Security to the chosen cell.",
       );
       const cellUnder = (event: PointerEvent): Cell | null =>
         cellAtPoint({ x: event.clientX, y: event.clientY }, element.getBoundingClientRect(), venue);
@@ -88,9 +90,10 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       });
       element.addEventListener("blur", () => input.cancel());
       element.addEventListener("keydown", (event) => {
-        if (gig.snapshot().phase !== "Planning") return;
+        const { phase } = gig.snapshot();
+        if (phase !== "Planning" && phase !== "Running") return;
         const moved = moveCursor(cursor, event.key, venue);
-        const tool = TOOLS[Number(event.key) - 1];
+        const tool = phase === "Planning" ? TOOLS[Number(event.key) - 1] : undefined;
         if (tool) {
           input.tool = tool;
         } else if (moved) {
@@ -116,7 +119,10 @@ export function renderGig(gig: Gig, venue: VenueConfiguration, page: Page): GigV
       }
 
       const snapshot = gig.snapshot();
-      if (snapshot.phase !== "Planning") input.clearRefusal();
+      if (snapshot.phase !== lastPhase) {
+        lastPhase = snapshot.phase;
+        input.clearRefusal();
+      }
       drawClub(p.drawingContext as CanvasRenderingContext2D, snapshot, {
         time: p.millis() / 1000,
         still: reducedMotion.matches,

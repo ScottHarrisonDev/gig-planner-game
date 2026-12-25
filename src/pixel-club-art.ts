@@ -309,7 +309,7 @@ export interface PixelClubOptions {
   readonly still: boolean;
   /** Shows the heat glow over the Crowd once the doors are open. */
   readonly showHeat: boolean;
-  /** What letting go would do during the Planning Phase, drawn on top of everything. */
+  /** What letting go would do (a Barrier while planning, Security during the Set), drawn on top of everything. */
   readonly ghost: Ghost | null;
 }
 
@@ -571,9 +571,6 @@ export function createPixelClub(venue: VenueConfiguration) {
       // A Barrier's rail sits near the top of its cell and its shadow at the bottom, so it is ordered by its foot.
       items.push({ y: first.row + 0.8, draw: () => drawBarrier(ctx, first.column * CELL, RIG_HEIGHT + first.row * CELL, cells.length * CELL) });
     }
-    for (const post of snapshot.security) {
-      items.push({ y: post.row + 0.9, draw: () => drawSecurity(ctx, post) });
-    }
     for (const { id, position, settled } of snapshot.attendees) {
       // Walking changes legs 5 times a second; Settled Attendees hop 3 times a second, each to their own beat.
       const beat = playing ? Math.floor(time * (settled ? 3 : 5) + id * 0.618) % 2 : 0;
@@ -592,6 +589,12 @@ export function createPixelClub(venue: VenueConfiguration) {
     }
     items.sort((a, b) => a.y - b.y);
     for (const item of items) item.draw();
+    // Security stand out on top of the Crowd they were sent into, faint until they reach their cell.
+    for (const { cell, arrivesIn } of snapshot.security) {
+      if (arrivesIn > 0) ctx.globalAlpha = 0.5;
+      drawSecurity(ctx, cell);
+      ctx.globalAlpha = 1;
+    }
     if (!shut) {
       const lit = beamsLit(time, playing);
       beams.forEach((beam, i) => {
@@ -609,11 +612,16 @@ export function createPixelClub(venue: VenueConfiguration) {
       }),
     );
     if (showHeat && snapshot.phase !== "Planning") drawHeat(ctx);
-    // Where Security calm the Crowd: clear while planning, faint once the doors open.
-    for (const post of snapshot.security) drawCalmRing(ctx, post, snapshot.phase === "Planning" ? 0.7 : 0.35);
+    // Where Security calm the Crowd, faint so the Crowd shows through. The ring of Security
+    // still on their way blinks once a second (or shows dimmer, when still) until they arrive.
+    for (const { cell, arrivesIn } of snapshot.security) {
+      if (arrivesIn <= 0) drawCalmRing(ctx, cell, 0.6);
+      else if (still || shut) drawCalmRing(ctx, cell, 0.25);
+      else if (Math.floor(time * 2) % 2 === 0) drawCalmRing(ctx, cell, 0.7);
+    }
     // The Crushes stay in view after a Shutdown, to show what went wrong.
     if (snapshot.phase === "Running") drawGroups(ctx, snapshot);
     if (snapshot.phase === "Running" || shut) drawCrushes(ctx, snapshot, time, still || shut);
-    if (ghost && snapshot.phase === "Planning") drawGhost(ctx, ghost);
+    if (ghost && (snapshot.phase === "Planning" || snapshot.phase === "Running")) drawGhost(ctx, ghost);
   };
 }

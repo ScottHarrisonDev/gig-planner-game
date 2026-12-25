@@ -2479,74 +2479,87 @@ function isConnected(cells: readonly Cell[]): boolean {
 }
 
 describe("Security", () => {
-  it("stations Security on one Floor cell for their price, refunding it when removed", () => {
-    const gig = createGig(smallVenue({ budget: 700 }), SEED);
+  /** A small Venue whose doors have just opened, with room in the budget for Security. */
+  function running(overrides: Partial<VenueConfiguration> = {}): Gig {
+    const gig = createGig(smallVenue({ budget: 700, ...overrides }), SEED);
+    gig.openDoors();
+    return gig;
+  }
 
-    expect(gig.placeSecurity({ column: 4, row: 6 })).toEqual({ accepted: true });
-    expect(gig.snapshot().security).toEqual([{ column: 4, row: 6 }]);
+  it("is deployed only while the Set is running, not in the Planning Phase or after the Gig ends", () => {
+    const gig = createGig(wideVenue(), SEED);
+    expect(gig.canDeploySecurity({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "not-running" });
+    expect(gig.deploySecurity({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "not-running" });
+
+    gig.openDoors();
+    runWhileRunning(gig, () => {});
+
+    expect(gig.deploySecurity({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "not-running" });
+  });
+
+  it("deploys Security to one Floor cell for their price, and they reach it after the arrival delay", () => {
+    const gig = running({ security: { radius: 1, pushShare: 0.3, settleBlocked: false, arrivalDelay: 2 } });
+    gig.step(1);
+
+    expect(gig.deploySecurity({ column: 4, row: 6 })).toEqual({ accepted: true });
+    expect(gig.snapshot().security).toEqual([{ cell: { column: 4, row: 6 }, arrivesIn: 2 }]);
     expect(gig.snapshot().budgetRemaining).toBe(400);
-    expect(gig.placeBarrier({ column: 4, row: 8 })).toEqual({ accepted: true });
-    expect(gig.snapshot().budgetRemaining).toBe(300);
 
-    expect(gig.removeSecurity({ column: 4, row: 6 })).toEqual({ accepted: true });
-    expect(gig.snapshot().security).toEqual([]);
-    expect(gig.snapshot().budgetRemaining).toBe(600);
-    expect(gig.removeSecurity({ column: 4, row: 6 })).toEqual({ accepted: false, reason: "no-security" });
+    gig.step(1.5);
+    expect(gig.snapshot().security[0]?.arrivesIn).toBeCloseTo(0.5);
+    gig.step(1);
+    expect(gig.snapshot().security[0]?.arrivesIn).toBe(0);
   });
 
   it("refuses Security the money left won't cover", () => {
     const gig = createGig(smallVenue({ budget: 350 }), SEED);
     gig.placeBarrier({ column: 4, row: 6 });
+    gig.openDoors();
 
-    expect(gig.canPlaceSecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "over-budget" });
-    expect(gig.placeSecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "over-budget" });
+    expect(gig.canDeploySecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "over-budget" });
+    expect(gig.deploySecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "over-budget" });
   });
 
-  it("keeps Security, Barriers and the Entrance off each other's cells", () => {
+  it("keeps Security off Barriers, other Security and the Entrance", () => {
     const gig = createGig(smallVenue({ budget: 2000 }), SEED);
     gig.placeBarrier({ column: 4, row: 6 });
-    gig.placeSecurity({ column: 4, row: 8 });
+    gig.openDoors();
+    gig.deploySecurity({ column: 4, row: 8 });
 
     for (const column of [3, 4, 5]) {
-      expect(gig.placeSecurity({ column, row: 6 })).toEqual({ accepted: false, reason: "cell-occupied" });
+      expect(gig.deploySecurity({ column, row: 6 })).toEqual({ accepted: false, reason: "cell-occupied" });
     }
-    expect(gig.placeSecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "cell-occupied" });
-    expect(gig.placeBarrier({ column: 5, row: 8 })).toEqual({ accepted: false, reason: "cell-occupied" });
-    expect(gig.placeBarrier({ column: 4, row: 8 }, "small")).toEqual({ accepted: false, reason: "cell-occupied" });
-    expect(gig.placeSecurity({ column: 5, row: 11 })).toEqual({ accepted: false, reason: "cell-occupied" });
+    expect(gig.deploySecurity({ column: 4, row: 8 })).toEqual({ accepted: false, reason: "cell-occupied" });
+    expect(gig.deploySecurity({ column: 5, row: 11 })).toEqual({ accepted: false, reason: "cell-occupied" });
   });
 
   it("refuses Security off the Floor", () => {
-    const gig = createGig(smallVenue({ budget: 2000 }), SEED);
+    const gig = running({ budget: 2000 });
 
     for (const cell of [{ column: -1, row: 6 }, { column: 10, row: 6 }, { column: 4, row: 1 }, { column: 4, row: 12 }, { column: 2.5, row: 6 }]) {
-      expect(gig.placeSecurity(cell)).toEqual({ accepted: false, reason: "out-of-bounds" });
+      expect(gig.deploySecurity(cell)).toEqual({ accepted: false, reason: "out-of-bounds" });
     }
   });
 
-  it("locks Security once the doors open; a Retry keeps them and a Reset clears them", () => {
+  it("belongs to one Set: a Retry keeps the Barriers but sends Security home and refunds them", () => {
     const gig = createGig(wideVenue({ budget: 1200 }), SEED);
-    gig.placeSecurity({ column: 8, row: 6 });
+    gig.placeBarrier({ column: 3, row: 10 });
     gig.openDoors();
-    expect(gig.placeSecurity({ column: 3, row: 6 })).toEqual({ accepted: false, reason: "not-planning" });
-    expect(gig.removeSecurity({ column: 8, row: 6 })).toEqual({ accepted: false, reason: "not-planning" });
+    gig.deploySecurity({ column: 8, row: 6 });
+    expect(gig.snapshot().budgetRemaining).toBe(800);
     runWhileRunning(gig, () => {});
 
     gig.retry();
-    expect(gig.snapshot().security).toEqual([{ column: 8, row: 6 }]);
-    expect(gig.snapshot().budgetRemaining).toBe(900);
-    gig.openDoors();
-    runWhileRunning(gig, () => {});
-    gig.reset();
+
     expect(gig.snapshot().security).toEqual([]);
-    expect(gig.snapshot().budgetRemaining).toBe(1200);
+    expect(gig.snapshot().barriers).toHaveLength(1);
+    expect(gig.snapshot().budgetRemaining).toBe(1100);
   });
 
   it("never blocks the way: the Crowd walks through a Security's cell", () => {
-    const gig = createGig(smallVenue({ capacity: 10, security: { radius: 1, pushShare: 0.3, settleBlocked: false } }), SEED);
     // Straight up from the one-cell Entrance at column 5.
-    gig.placeSecurity({ column: 5, row: 8 });
-    gig.openDoors();
+    const gig = running({ capacity: 10, security: { radius: 1, pushShare: 0.3, settleBlocked: false } });
+    gig.deploySecurity({ column: 5, row: 8 });
 
     let passedThrough = false;
     for (let i = 0; i < 100; i++) {
@@ -2558,11 +2571,11 @@ describe("Security", () => {
     expect(passedThrough).toBe(true);
   });
 
-  /** Total Severity over a whole Set on the wide Venue, with Security stationed along the front. */
+  /** Total Severity over a whole Set on the wide Venue, with Security sent to the front as the doors open. */
   function severityWithSecurity(security: VenueConfiguration["security"], posts: readonly Cell[]): number {
     const gig = createGig(wideVenue({ maxSeverity: 1e9, budget: 1e9, ...(security ? { security } : {}) }), SEED);
-    for (const post of posts) expect(gig.placeSecurity(post)).toEqual({ accepted: true });
     gig.openDoors();
+    for (const post of posts) expect(gig.deploySecurity(post)).toEqual({ accepted: true });
     runWhileRunning(gig, () => {});
     return gig.snapshot().totalSeverity;
   }
@@ -2581,6 +2594,11 @@ describe("Security", () => {
   it("calms the Crowd even only by having them push less, without Settling anyone", () => {
     const pushLess = { radius: 3, pushShare: 0.33, settleBlocked: false };
     expect(severityWithSecurity(pushLess, FRONT_POSTS)).toBeLessThan(severityWithSecurity(pushLess, []));
+  });
+
+  it("calms nobody until they reach their cell", () => {
+    const neverArrive = { radius: 3, pushShare: 0.33, settleBlocked: true, arrivalDelay: 1000 };
+    expect(severityWithSecurity(neverArrive, FRONT_POSTS)).toBe(severityWithSecurity(neverArrive, []));
   });
 
   it("changes nothing where the Venue gives Security nothing to do", () => {

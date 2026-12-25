@@ -38,8 +38,8 @@ Further exploration of the idea could lead to:
 
 ## How a Gig plays (MVP)
 
-1. **Planning Phase**: the player places and removes Barriers freely, paying for each from a Budget ($1,000 in the club Venue, $100 a Barrier). A layout that cuts the Entrance off from the front of the Floor is rejected.
-2. **Open Doors**: the Set starts and runs for a fixed length. Attendees arrive at a steady rate until the Gig's Capacity has arrived.
+1. **Planning Phase**: the player places and removes Barriers freely, paying for each from a Budget ($1,200 in the club Venue, $100 a Barrier). A layout that cuts the Entrance off from the front of the Floor is rejected. Money not spent on Barriers is kept for Security.
+2. **Open Doors**: the Set starts and runs for a fixed length. Attendees arrive at a steady rate until the Gig's Capacity has arrived. On spotting a Crush forming, the player can send in Security ($300 each) from the money left.
 3. **Result**: either a Shutdown (a Crush reached maximum Severity, so the Gig is lost) or a completed Gig with a Score. The player can then retry with the layout kept, or reset it.
 
 MVP scope: one fixed Venue, one Act, every Attendee wants the front, and every Attendee has the same Eagerness.
